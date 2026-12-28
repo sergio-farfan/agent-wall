@@ -2,9 +2,9 @@
 # ==============================================================================
 #  Title        : agent-wall tests
 #  File         : tests/test_agent_wall.py
-#  Description  : Runs the real agent-wall command against stand-ins for hc and herdr-msg
+#  Description  : Runs the real agent-wall command against stand-ins for hc, herdr-msg, rex-team and agent-mux
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-#  Version      : 0.5.0
+#  Version      : 0.6.0
 #  Created      : 2026-12-27
 #  Updated      : 2026-12-28
 #  Runtime      : Python >= 3.9, standard library only
@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 
@@ -66,6 +67,8 @@ class Wall(unittest.TestCase):
         for old, new in (('\nHC = "hc"\n', os.path.join(HERE, "fake-hc")),
                          ('\nMSG = USER_HOME + "/.claude/skills/herdr-team/herdr-msg"\n', os.path.join(HERE, "fake-herdr-msg")),
                          ('\nPS = "/bin/ps"\n', os.path.join(HERE, "fake-ps")),
+                         ('\nREX_TEAM = USER_HOME + "/bin/rex/rex-team"\n', os.path.join(HERE, "fake-rex-team")),
+                         ('\nMUX = USER_HOME + "/.local/share/agent-mux/agent-mux"\n', os.path.join(HERE, "fake-agent-mux")),
                          ('\nRELAY_WAIT = 20', 1), ('\nINVITE_LIMIT = 25', 3)):
             self.assertEqual(src.count(old), 1, old)
             src = src.replace(old, "\n%s = %r%s" % (old.split()[0], new, "\n" if old.endswith("\n") else ""))
@@ -110,7 +113,7 @@ class Wall(unittest.TestCase):
                 json.dump({"address": t["address"], "pid": 1000000, "foreground": {"pid": pid}}, f)
         for shared in ("ls.json", "deaf", "wakes", "hang", "path-of-herdr-msg"):
             os.symlink(os.path.join(self.d, shared), os.path.join(d, shared))
-        env = {k: v for k, v in os.environ.items() if not k.startswith("HC_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("HC_", "REX_"))}
         env.update(FAKE_HC=d, AGENT_WALL_HOME=self.home)
         if claims or who:
             env["HC_TERMINAL_ID"] = claims or who
@@ -168,13 +171,13 @@ class Board(Wall):
             r = self.call(who, "invite")
             self.assertEqual((r.returncode, r.stdout), (0, text))
             self.assertEqual(r.stderr, "agent-wall: this helper is on board t1. Before you accept a report: %s inbox\n" % self.tool)
-        self.refused("must run inside a Herdr terminal", None, "invite")
+        self.refused("must run inside a terminal of Herdr or a pane of Rex", None, "invite")
         self.assertEqual(os.listdir(self.home), ["t1"])
 
     def test_an_invitation_does_not_keep_a_launcher_waiting(self):
         open(self.d + "/hang", "w").close()
         start = time.time()
-        self.refused("Herdr did not answer within 3 seconds", LEAD, "invite")
+        self.refused("no answer about the team within 3 seconds", LEAD, "invite")
         self.assertLess(time.time() - start, 15)
 
     def test_a_launch_that_finishes_second_keeps_the_board_of_the_first(self):
@@ -203,7 +206,7 @@ class Board(Wall):
         self.ok(LEAD, "init")
         self.ok(LEAD, "post", "hello")
         self.assertIn("  | hello", self.ok(None, "log", "-b", "t1"))
-        self.refused("must run inside a Herdr terminal", None, "post", "hi")
+        self.refused("must run inside a terminal of Herdr or a pane of Rex", None, "post", "hi")
         self.refused("no board t8 (boards: t1)", None, "log", "-b", "t8")
         self.refused("no board ../home/t1", None, "log", "-b", "../home/t1")
 
@@ -274,7 +277,7 @@ class Posting(Wall):
     def test_the_author_is_the_calling_terminal_whatever_the_environment_claims(self):
         self.ok(REV, "post", "hello", claims=LEAD)
         self.assertIn("from rev (t2)", self.ok(LEAD, "log"))
-        self.refused("must run inside a Herdr terminal", None, "post", "hello", claims=LEAD)
+        self.refused("must run inside a terminal of Herdr or a pane of Rex", None, "post", "hello", claims=LEAD)
 
     def test_a_program_herdr_starts_directly_is_its_own_terminal(self):
         # The shell writes its own pid as the terminal's and then becomes agent-wall.
@@ -946,6 +949,142 @@ class OtherMachine(Wall):
         self.ok(LEAD, "post", "--to", "rev", "x")
         self.assertEqual(self.woken(), ["t2"])
         self.assertRegex(self.ok(LEAD, "who"), r"(?m)^farm/t39 +farm/t39 ")
+
+
+# The team that rex-team 0.10.0 listed on 28 December 2026: a lead (which is never a row of its own) and two helpers.
+REX_LEAD, BOB, ANN = ("block:01a2bdcc-" + rest for rest in (
+    "1715-7a73-87ca-220d72dabfcd", "40b7-74ab-8d52-a7f5a520d8dc", "98e3-75a5-a5ce-ebeac7463967"))
+
+
+class Rex(Wall):
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(HERE, "fixtures", "rex-team-0.10.0-ls.json")) as f:
+            self.rows = json.load(f)
+        self.rex = os.path.join(self.d, "rex")
+        os.mkdir(self.rex)
+
+    def pane(self, block, *args, here=None, rows=None, mux=None, claims=None, codex=False):
+        """Run agent-wall in the pane block, or with that REX_BLOCK in the pane here."""
+        for name, text in (("ls.json", json.dumps(self.rows if rows is None else rows)), ("here", here or block),
+                           ("mux", mux or "none (never asked)\n")):
+            with open(os.path.join(self.rex, name), "w") as f:
+                f.write(text)
+        env = dict(self.environment(None, claims), FAKE_REX=self.rex, REX_BLOCK=block)
+        command = [sys.executable, self.tool, *args]
+        if codex:
+            command = ["sh", "-c", 'echo $$ > "$FAKE_HC/codex-pid"; "$@"; exit $?', "sh", *command]
+        return subprocess.run(command, capture_output=True, text=True, env=env, timeout=30)
+
+    def said(self, block, *args, **kw):
+        r = self.pane(block, *args, **kw)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def not_done(self, reason, block, *args, **kw):
+        r = self.pane(block, *args, **kw)
+        self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+        self.assertIn(reason, r.stderr)
+
+    def sent(self):
+        try:
+            with open(self.rex + "/sent") as f:
+                return [line.split()[0] for line in f]
+        except FileNotFoundError:
+            return []
+
+    def test_a_team_in_rex_posts_and_wakes_each_other(self):
+        self.said(REX_LEAD, "init")
+        self.assertIn("You are bob on board pdabfcd", self.said(BOB, "inbox"))
+        self.assertIn("woke bob (p20d8dc)", self.said(ANN, "post", "--to", "bob", "--kind", "question", "which colour?"))
+        self.assertIn("woke ann (p463967)", self.said(BOB, "post", "--thread", "1", "teal"))
+        self.assertIn("woke lead (pdabfcd)", self.said(ANN, "post", "--to", "lead", "it is teal"))
+        self.assertEqual(self.sent(), [BOB, ANN, REX_LEAD])
+        with open(self.rex + "/sent") as f:
+            self.assertNotIn("colour", f.read())
+        self.assertIn("it is teal", self.said(REX_LEAD, "inbox"))
+
+    def test_a_pane_cannot_speak_for_another(self):
+        self.said(REX_LEAD, "init")
+        self.not_done("this process is not running in pane dabfcd", REX_LEAD, "post", "--kind", "decision", "stop", here=BOB)
+        self.assertNotIn("stop", self.said(REX_LEAD, "log"))
+
+    def test_two_panes_with_the_same_short_id_are_not_mixed_up(self):
+        twin = dict(self.rows[0], name="pdabfcd-twin", block_id="block:01a2bdcc-0000-7000-8000-00000020d8dc")
+        self.not_done("two panes of Rex have ids with the same end", REX_LEAD, "init", rows=[*self.rows, twin])
+
+    def test_only_the_top_agent_opens_a_board(self):
+        self.not_done("ask it to open the board", BOB, "init")
+        by_hand = [dict(r, parent_was_agent=False) for r in self.rows]  # started from a shell: nobody is above it
+        self.assertIn("board p20d8dc is open", self.said(BOB, "init", rows=by_hand))
+
+    def test_everyone_is_the_agents_and_not_the_commands(self):
+        build = dict(self.rows[0], name="pdabfcd-build", kind="cmd", program="make", block_id="block:01a2bdcc-0000-7000-8000-000000abcdef")
+        self.said(REX_LEAD, "init", rows=[*self.rows, build])
+        out = self.said(BOB, "post", "--to", "all", "hello", rows=[*self.rows, build])
+        self.assertIn("woke lead", out)
+        self.assertIn("stored for ann", out)
+        self.assertNotIn("build", out)
+        self.assertRegex(self.said(BOB, "who", rows=[*self.rows, build]), r"(?m)^build +pabcdef +- ")
+
+    def test_the_task_of_an_ended_or_idle_helper_is_free_again(self):
+        bob, ann = self.rows
+        for case, rows, quiet_for_long, freed in (("working", [dict(bob, state="working"), ann], True, False),
+                                                  ("at a prompt", [dict(bob, state="blocked"), ann], True, False),
+                                                  ("at a usage limit", [dict(bob, state="waiting"), ann], True, False),
+                                                  ("not readable", [dict(bob, state="unknown"), ann], True, False),
+                                                  ("idle", [dict(bob, state="stopped"), ann], True, True),
+                                                  ("exited", [dict(bob, state="exited"), ann], False, True),
+                                                  ("closed", [ann], False, True)):
+            with self.subTest(case):
+                shutil.rmtree(self.home, ignore_errors=True)
+                self.said(REX_LEAD, "init")
+                self.said(REX_LEAD, "task", "add", "look")
+                self.said(BOB, "task", "claim")
+                if quiet_for_long:
+                    db = sqlite3.connect(self.home + "/pdabfcd/board.db")
+                    with db:
+                        db.execute("UPDATE tasks SET expires=1")
+                    db.close()
+                self.assertRegex(self.said(ANN, "task", "list", rows=rows), "#1 open" if freed else "#1 claimed by bob")
+
+    def test_a_wake_up_that_rex_team_refuses_is_reported(self):
+        self.said(REX_LEAD, "init")
+        open(self.rex + "/deaf", "w").close()
+        self.assertIn("stored for lead (pdabfcd), but NOT woken: refused: " + REX_LEAD + " is not this pane's parent",
+                      self.said(BOB, "post", "--to", "lead", "x"))
+
+    def test_an_older_rex_team_is_named(self):
+        old = [{k: v for k, v in r.items() if k not in ("parent_id", "program", "parent_was_agent")} for r in self.rows]
+        self.not_done("this needs rex-team 0.10.0 or later", BOB, "inbox", rows=old)
+
+    def test_the_caller_does_not_choose_which_rex_answers(self):
+        fake = tempfile.mkdtemp(dir=self.d)
+        with unittest.mock.patch.dict(os.environ, PATH=fake + ":" + os.environ["PATH"]):
+            self.said(REX_LEAD, "init")
+        with open(self.rex + "/path") as f:
+            path = f.read().strip()
+        self.assertNotIn(fake, path)
+        self.assertTrue(path.endswith("/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"), path)
+
+    def test_agent_mux_decides_when_both_multiplexers_left_their_mark(self):
+        self.said(REX_LEAD, "init", mux="rex (pane 01a2bdcc runs this session)\n", claims=LEAD)
+        self.assertTrue(os.path.exists(self.home + "/pdabfcd/board.db"))
+        self.not_done("must run inside a terminal of Herdr", REX_LEAD, "init", mux="herdr (terminal t1 runs this session)\n", claims=LEAD)
+
+    def test_codex_never_reaches_rex_team(self):
+        # Its rule runs agent-wall outside the sandbox, and rex-team's files can lie in a folder that Codex may change.
+        self.not_done("Codex cannot use a board in Rex", REX_LEAD, "init", codex=True)
+        self.not_done("must run inside a terminal of Herdr", REX_LEAD, "init", codex=True, mux="rex (pane)\n", claims=LEAD)
+        self.assertFalse(os.path.exists(self.rex + "/path"))
+        self.assertFalse(os.path.exists(self.rex + "/mux-asked"))
+
+    def test_other_teams_and_other_machines_are_out_of_reach(self):
+        self.said(REX_LEAD, "init")
+        self.not_done("there is no bridge in Rex", REX_LEAD, "bridge", "farm")
+        alone = "block:01a2bdcc-0000-7000-8000-000000000001"
+        self.not_done("only from a pane of that team", alone, "who", "-b", "pdabfcd")
+        self.assertRegex(self.said(ANN, "who", "-b", "pdabfcd"), r"(?m)^lead +pdabfcd +claude ")
 
 
 class WebPage(Wall):

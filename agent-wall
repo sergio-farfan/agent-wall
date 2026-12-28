@@ -2,9 +2,9 @@
 # ==============================================================================
 #  Title        : agent-wall
 #  File         : agent-wall
-#  Description  : A shared board for one lead agent and the helpers it starts in Herdr
+#  Description  : A shared board for one lead agent and the helpers it starts in Herdr or Rex
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-#  Version      : 0.5.0
+#  Version      : 0.6.0
 #  Created      : 2026-12-27
 #  Updated      : 2026-12-28
 #  Runtime      : Python >= 3.9, standard library only
@@ -35,7 +35,7 @@
   agent-wall task accept N | reject N TEXT | cancel N TEXT
 
   agent-wall serve [--port N]          read-only web page of the board, on this machine only
-  agent-wall bridge MACHINE...         the lead: let helpers on these Herdr machines use the board. Runs until it is
+  agent-wall bridge MACHINE...         the lead, in Herdr: let helpers on these machines use the board. Runs until it is
                                        stopped: hc run --bg --name <lead>-bridge -- agent-wall bridge MACHINE
 
 read, threads, log, who, task list and serve also work from any terminal with -b BOARD.
@@ -71,11 +71,14 @@ import time
 import unicodedata
 
 USER_HOME = pwd.getpwuid(os.getuid()).pw_dir
-os.environ["PATH"] = USER_HOME + "/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+REX = USER_HOME + "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
+os.environ["PATH"] = USER_HOME + "/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + REX  # rex-team calls rex
 
 HC = "hc"
 PS = "/bin/ps"
 MSG = USER_HOME + "/.claude/skills/herdr-team/herdr-msg"
+REX_TEAM = USER_HOME + "/bin/rex/rex-team"
+MUX = USER_HOME + "/.local/share/agent-mux/agent-mux"
 HOME = os.environ.get("AGENT_WALL_HOME") or os.path.expanduser("~/.agent-wall")
 ME = os.path.abspath(__file__)
 REMOTE_ME = "~/.agent-wall/bin/agent-wall"  # where the bridge puts this file on another machine
@@ -224,6 +227,46 @@ def whoami(terms):
     return found(min(near)[1], min(near)[0]) if near else None
 
 
+# Rex. Its panes become terminals like those of Herdr; a pane's address is "p" and the end of its id, as rex-team names it.
+
+def in_rex():
+    if not os.environ.get("REX_BLOCK"):
+        return False
+    if not os.environ.get("HC_TERMINAL_ID"):
+        return True
+    # One of the two was inherited. agent-mux asks both; not for Codex, which may be able to change rex-team's files.
+    return not any(map(is_codex, ancestors()[1])) and run([MUX]).stdout.split()[:1] == ["rex"]
+
+
+def rex_address(block):
+    return "p" + block[-6:]
+
+
+def rex_listing():
+    """The caller's pane, and the live panes by address. rex-team answers only a process that runs in the pane that
+    REX_BLOCK names, so an answer proves that too."""
+    if any(map(is_codex, ancestors()[1])):
+        die("Codex cannot use a board in Rex, only in Herdr")  # outside its sandbox this would run files it can change
+    r = run([REX_TEAM, "ls", "--all", "--json"])
+    try:
+        rows = [row for row in json.loads(r.stdout) if row["state"] != "exited"]
+        terms = {rex_address(row["block_id"]): {
+            "name": row["name"], "parent": rex_address(row["parent_id"]), "block": row["block_id"], "status": row["state"],
+            "agent": row["program"] if row["kind"] != "cmd" else None} for row in rows}
+        # Only children are listed. A lead is known from them, or from being the caller.
+        for row in rows:
+            terms.setdefault(rex_address(row["parent_id"]), {
+                "block": row["parent_id"], "agent": "claude" if row.get("parent_was_agent") else None})
+        panes = {os.environ["REX_BLOCK"], *(row[key] for row in rows for key in ("block_id", "parent_id"))}
+    except (ValueError, KeyError, TypeError):
+        die("cannot list the panes of Rex: " + (r.stderr.strip() or "this needs rex-team 0.10.0 or later"))
+    if len({rex_address(pane) for pane in panes}) < len(panes):  # one would post and be woken as the other
+        die("two panes of Rex have ids with the same end: close one of them")
+    me = rex_address(os.environ["REX_BLOCK"])
+    terms.setdefault(me, {"block": os.environ["REX_BLOCK"]})
+    return me, {addr: dict(term, address=addr) for addr, term in terms.items()}
+
+
 def lineage(terms, addr):
     seen = []
     while addr and addr not in seen:
@@ -277,10 +320,18 @@ class Seat:
 
     def __init__(self, me=None, board=None):
         self.listed_at = time.time()
-        self.terms, self.away = listing()
-        self.me = me or whoami(self.terms)
+        self.rex = not me and in_rex()
+        if self.rex:
+            self.away = set()
+            self.me, self.terms = rex_listing()
+            self.busy = ("working", "blocked", "waiting", "unknown")  # waiting for a usage limit; not readable just now
+        else:
+            self.terms, self.away = listing()
+            self.me = me or whoami(self.terms)
+            self.busy = ("working", "blocked")
         if not self.me:
-            die("this command must run inside a Herdr terminal (to only read, add -b BOARD to read, threads, log or who)")
+            die("this command must run inside a terminal of Herdr or a pane of Rex (to only read, add -b BOARD to read, "
+                "threads, log or who)")
         line = lineage(self.terms, self.me)
         if board and board not in line:
             die("%s is not a helper of %s" % (me, board))
@@ -358,7 +409,7 @@ def may_open(seat):
 def cmd_invite(args):
     if not args.dry_run:
         def too_long(*_):
-            print("agent-wall: Herdr did not answer within %d seconds" % INVITE_LIMIT, file=sys.stderr, flush=True)
+            print("agent-wall: no answer about the team within %d seconds" % INVITE_LIMIT, file=sys.stderr, flush=True)
             os._exit(1)  # an ordinary exit would wait for the hc calls that are still running
         signal.signal(signal.SIGALRM, too_long)
         signal.alarm(INVITE_LIMIT)
@@ -425,8 +476,12 @@ def wake(seat, addr):
     # Fixed text only: a woken agent must never read a post as if its operator or parent had typed it.
     text = "agent-wall: there are new posts for you on board %s. Read them with: %s inbox" % (
         seat.board, REMOTE_ME if "/" in addr else ME)
-    r = run([sys.executable, "-I", MSG, addr, text], timeout=150)
-    return None if r.returncode == 0 else (r.stderr.strip().replace("herdr-msg: ", "") or "herdr-msg failed")
+    if seat.rex:
+        r = run([REX_TEAM, "send", seat.terms[addr]["block"], text], timeout=150)
+    else:
+        r = run([sys.executable, "-I", MSG, addr, text], timeout=150)
+    return None if r.returncode == 0 else (re.sub("^(Error: )?(herdr-msg|rex-team): ", "", r.stderr.strip())
+                                          or "it could not be sent")
 
 
 def looping(seat, author, addr, now):
@@ -688,6 +743,11 @@ def cmd_threads(args):
 
 def cmd_who(args):
     db, board = reader(args)
+    if not args.seat and re.fullmatch("p[0-9a-f]{6}", board):
+        seat = Seat()
+        if seat.board != board:
+            die("who is on a board of Rex can be asked only from a pane of that team")
+        args.seat = seat.open()
     terms = args.seat.terms if args.seat else listing()[0]
     for addr, name in sorted((args.seat.team if args.seat else team(terms, board)).items(), key=lambda x: x[1]):
         n = db.execute("SELECT count(*) FROM recipients WHERE term=? AND seq>"
@@ -717,7 +777,7 @@ def free_claims(seat):
         why = None
         if state == "claimed" and gone(holder):
             why = "%s has ended" % names(db).get(holder, holder)
-        elif state == "claimed" and not away and expires <= now and seat.terms.get(holder, {}).get("status") not in ("working", "blocked"):
+        elif state == "claimed" and not away and expires <= now and seat.terms.get(holder, {}).get("status") not in seat.busy:
             why = "%s has been idle for too long" % names(db).get(holder, holder)
         elif state == "open" and gone(assignee):
             why = "it was meant for %s, who has ended" % names(db).get(assignee, assignee)
@@ -1124,6 +1184,8 @@ def carry(machine, board):
 
 def cmd_bridge(args):
     seat = seat_of(args).open()
+    if seat.rex:
+        die("only Herdr connects other machines: there is no bridge in Rex")
     if not is_bridge(seat.terms, seat.me, seat.board):
         die("the bridge needs a terminal of its own, started by the lead: hc run --bg --name %s-bridge -- %s bridge %s"
             % (seat.board, ME, " ".join(args.machine)))

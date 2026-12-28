@@ -1,0 +1,23 @@
+#!/bin/sh
+# ==============================================================================
+#  Title        : rex-team stand-in
+#  File         : tests/fake-rex-team
+#  Description  : Answers "ls --all --json" from $FAKE_REX/ls.json, only to the pane named in $FAKE_REX/here; records each
+#                 "send" in $FAKE_REX/sent; refuses it when $FAKE_REX/deaf exists. The refusals are those of rex-team 0.10.0
+#  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+#  Version      : 0.6.0
+#  Created      : 2026-12-28
+#  Updated      : 2026-12-28
+#  Runtime      : sh
+# ==============================================================================
+echo "$PATH" > "$FAKE_REX/path"
+if [ "$REX_BLOCK" != "$(cat "$FAKE_REX/here")" ]; then
+  echo "Error: rex-team: this process is not running in pane $(printf %s "$REX_BLOCK" | tail -c 6)" >&2; exit 1
+fi
+case "$*" in
+  "ls --all --json") cat "$FAKE_REX/ls.json" ;;
+  "send "*)
+    if [ -e "$FAKE_REX/deaf" ]; then echo "Error: rex-team: refused: $2 is not this pane's parent, child or peer" >&2; exit 1; fi
+    shift; printf '%s\n' "$*" >> "$FAKE_REX/sent" ;;
+  *) echo "fake-rex-team: unexpected $*" >&2; exit 64 ;;
+esac

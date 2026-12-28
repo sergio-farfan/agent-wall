@@ -1,0 +1,32 @@
+[
+  {
+    "block_id": "block:01a2bdcc-40b7-74ab-8d52-a7f5a520d8dc",
+    "delivery": "inbox",
+    "kind": "talker",
+    "name": "pdabfcd-bob",
+    "parent": "pdabfcd",
+    "parent_id": "block:01a2bdcc-1715-7a73-87ca-220d72dabfcd",
+    "parent_was_agent": true,
+    "program": "claude",
+    "resumable": true,
+    "started_at": 1798480609,
+    "state": "stopped",
+    "status": "done",
+    "waiter": true
+  },
+  {
+    "block_id": "block:01a2bdcc-98e3-75a5-a5ce-ebeac7463967",
+    "delivery": "inbox",
+    "kind": "talker",
+    "name": "pdabfcd-ann",
+    "parent": "pdabfcd",
+    "parent_id": "block:01a2bdcc-1715-7a73-87ca-220d72dabfcd",
+    "parent_was_agent": true,
+    "program": "claude",
+    "resumable": true,
+    "started_at": 1798480632,
+    "state": "stopped",
+    "status": "done",
+    "waiter": true
+  }
+]

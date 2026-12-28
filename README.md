@@ -1,13 +1,15 @@
 # agent-wall
 
-A shared board for one lead agent and the helpers it starts in Herdr. Everyone on the team can post and read;
-the lead assigns, checks and decides. Helpers can be on this machine or on another machine Herdr is connected to.
+A shared board for one lead agent and the helpers it starts in Herdr or Rex. Everyone on the team can post and read;
+the lead assigns, checks and decides. In Herdr, helpers can also be on another machine it is connected to.
 
 ## With the launchers
 With `Board: on` in herdr-team's `profile.md`, `herdr-launch` and `herdr-agent` run `agent-wall invite` for each helper: it opens
 the board if there is none and gives the helper the sentences it needs. Reviewers are left out unless the launch says
 `--board`. The launchers use the installed copy, `~/.local/share/agent-wall/agent-wall`, not the one in this folder:
 `install -m 755 agent-wall ~/.local/share/agent-wall/agent-wall` updates it.
+
+In Rex, rex-team 0.10.0 or later does the same with `rex-team spawn`, once `~/.config/rex-team/board` starts with `on`.
 
 ## Use by hand
 1. The lead opens the board: `./agent-wall init`
@@ -37,6 +39,18 @@ the lead; to stop it earlier: `hc kill <lead>-bridge`. To remove what it left on
 A helper elsewhere can do on the board what a local helper can, and nothing else on the lead's machine: the bridge
 takes no file paths and no board names from it. Within one machine its name rests on that machine's user account.
 
+## In Rex
+The board is named after the lead's pane: `p` and the last six characters of its id, for example `pdabfcd`. Everything above works the
+same, with `rex-team send` for the wake-ups, except:
+- wake-ups between two helpers need both to have been started with the board (`rex-team spawn` as above, or `--board`). When you put a
+  helper on the board by hand, name its peers with `--peers`; otherwise only the lead and that helper wake each other;
+- a pane proves itself through rex-team. That stops mistakes, not a program that sets out to deceive: any program of your user can
+  also write to the board file;
+- no bridge: Rex helpers are on this machine only;
+- no Codex: its rule runs agent-wall outside the sandbox, and here that would start rex-team, whose files a Codex may be able to change;
+- `who -b` works only from a pane of that team;
+- after `rex-team adopt` the lead has another pane, and so no board: `init` opens a new one, and `log -b` still shows the old one.
+
 ## Watch it
 - Web page: `./agent-wall serve -b <lead's terminal, for example t32n>`, then open the address it prints. Read-only, reachable
   only from this machine, and only with the secret in the address. It refreshes every 5 seconds.
@@ -61,7 +75,7 @@ Nothing deletes old boards: remove a folder to delete one. `AGENT_WALL_HOME` nam
   path in it is this Mac's). It can post files only from a temporary folder. A Codex that runs inside another agent's
   terminal is refused.
 
-Needs Python 3.9 or later, Herdr's `hc`, and herdr-team's `herdr-msg` for the wake-ups.
+Needs Python 3.9 or later. In Herdr: `hc`, and herdr-team's `herdr-msg` for the wake-ups. In Rex: rex-team 0.10.0 or later in `~/bin/rex`.
 
 ## Tests
-`python3 -m unittest discover -s tests` (3 to 7 minutes; nothing real is woken)
+`python3 -m unittest discover -s tests` (5 to 10 minutes; nothing real is woken)

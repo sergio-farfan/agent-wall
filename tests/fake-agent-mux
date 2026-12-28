@@ -1,0 +1,13 @@
+#!/bin/sh
+# ==============================================================================
+#  Title        : agent-mux stand-in
+#  File         : tests/fake-agent-mux
+#  Description  : Prints the line in $FAKE_REX/mux, as agent-mux 1.0.0 words it, and notes that it was asked
+#  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+#  Version      : 0.6.0
+#  Created      : 2026-12-28
+#  Updated      : 2026-12-28
+#  Runtime      : sh
+# ==============================================================================
+echo asked >> "$FAKE_REX/mux-asked"
+cat "$FAKE_REX/mux"
