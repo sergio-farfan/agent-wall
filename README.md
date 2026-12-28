@@ -57,6 +57,10 @@ Nothing deletes old boards: remove a folder to delete one. `AGENT_WALL_HOME` nam
 - Helpers should not start helpers of their own: `herdr-msg` wakes only a parent, a sibling or a child, so posts between
   other levels are stored but wake nobody.
 
+- A Codex helper works outside its sandbox only through `codex/agent-wall.rules` (installed as `~/.codex/rules/agent-wall.rules`; the
+  path in it is this Mac's). It can post files only from a temporary folder. A Codex that runs inside another agent's
+  terminal is refused.
+
 Needs Python 3.9 or later, Herdr's `hc`, and herdr-team's `herdr-msg` for the wake-ups.
 
 ## Tests

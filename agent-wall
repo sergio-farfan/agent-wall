@@ -1,10 +1,10 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 # ==============================================================================
 #  Title        : agent-wall
 #  File         : agent-wall
 #  Description  : A shared board for one lead agent and the helpers it starts in Herdr
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-#  Version      : 0.4.0
+#  Version      : 0.5.0
 #  Created      : 2026-12-27
 #  Updated      : 2026-12-28
 #  Runtime      : Python >= 3.9, standard library only
@@ -45,8 +45,10 @@ Exit: 0 done, 1 refused or failed, 2 usage.
 import os
 import sys
 
+# A Codex rule lets this program run outside Codex's sandbox. So what it runs must not depend on what a sandboxed process
+# can prepare: a fixed interpreter in isolated mode (first line; here again for "python3 agent-wall"), before any other
+# import, and below a fixed PATH.
 if __name__ == "__main__" and not sys.flags.isolated:
-    # Isolated mode, before any other import: a module planted beside this file or on PYTHONPATH is not loaded.
     os.execv(sys.executable, [sys.executable, "-I", os.path.abspath(__file__)] + sys.argv[1:])
 
 import argparse
@@ -54,8 +56,10 @@ import concurrent.futures
 import contextlib
 import html
 import http.server
+import fcntl
 import io
 import json
+import pwd
 import re
 import secrets
 import signal
@@ -66,9 +70,12 @@ import threading
 import time
 import unicodedata
 
+USER_HOME = pwd.getpwuid(os.getuid()).pw_dir
+os.environ["PATH"] = USER_HOME + "/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+
 HC = "hc"
 PS = "/bin/ps"
-MSG = os.path.expanduser("~/.claude/skills/herdr-team/herdr-msg")
+MSG = USER_HOME + "/.claude/skills/herdr-team/herdr-msg"
 HOME = os.environ.get("AGENT_WALL_HOME") or os.path.expanduser("~/.agent-wall")
 ME = os.path.abspath(__file__)
 REMOTE_ME = "~/.agent-wall/bin/agent-wall"  # where the bridge puts this file on another machine
@@ -80,6 +87,7 @@ AGENTS = {"claude-code", "claude", "codex", "opencode", "opencode-resumable", "c
 KINDS = ("note", "finding", "question", "answer", "warning", "handoff", "decision")
 RESERVED = ("lead", "all", "board")
 MAX_POST = 4000
+TEMPORARY = ("/tmp/", "/private/tmp/", "/private/var/folders/")  # where a Codex helper can write, links resolved
 MAX_OUTPUT = 12000  # below the size at which agent shells start cutting the middle out of an output
 MAX_BRIEF = 20  # one-line posts in an inbox: a helper that joins a long-running board does not need all of its past
 INVITE_LIMIT = 25  # a launcher waits for this answer
@@ -109,7 +117,8 @@ RULES = """You are on a team board. The lead (your parent) and every helper of t
 The command is {me}, written W below.
 
 Read W inbox at the start and after each larger step, also before your report and when you are woken.
-Its first line says what you are called here.
+Its first line says what you are called here. Answer a question to you in the turn in which you read it: once you have read it,
+nothing wakes you for it again.
 
 Share as you work. A post to nobody in particular wakes no one and is one line in the others' inbox, so be generous with:
 - what you are about to try, so that nobody does it twice;
@@ -127,7 +136,8 @@ No thanks, no agreement, no repeated status.
   W post --to NAME --kind question "text"   the output says whether NAME was woken
   W post --thread N --kind answer "text"    to whoever started the thread
   W who                                     names on the team
-For text with quotes, backticks or $ signs, write a file and use --file PATH.
+For text with quotes, backticks or $ signs, write a file and use --file PATH. In a sandbox (Codex), run W as one plain
+command, without a pipe or a redirection, and put the file in your own results folder.
 Give the evidence (file:line, command, URL). Put long material in a file and post its path. If you are not on the lead's
 machine, name your machine too: the others cannot open the file directly.
 
@@ -169,21 +179,27 @@ def listing():
 
 
 def ancestors():
-    parent = {}
-    for line in run([PS, "-axo", "pid=,ppid="]).stdout.splitlines():
-        pid, ppid = line.split()
-        parent[int(pid)] = int(ppid)
-    rank, pid = {}, os.getpid()  # itself first: Herdr can start this program as a terminal's main process
-    while pid > 1 and pid not in rank:
-        rank[pid] = len(rank)
-        pid = parent.get(pid, 0)
-    return rank
+    """This process and those above it, nearest first: pids, and the names of their programs."""
+    table = {}
+    for line in run([PS, "-axo", "pid=,ppid=,comm="]).stdout.splitlines():
+        pid, ppid, name = (line.split(None, 2) + [""])[:3]
+        table[int(pid)] = int(ppid), os.path.basename(name)
+    pids, pid = [], os.getpid()  # itself first: Herdr can start this program as a terminal's main process
+    while pid > 1 and pid not in pids:
+        pids.append(pid)
+        pid = table.get(pid, (0, ""))[0]
+    return pids, [table.get(p, (0, ""))[1] for p in pids]
+
+
+def is_codex(name):
+    return (name or "").startswith("codex")
 
 
 def whoami(terms):
     """The caller's terminal, proven by the process tree. Anything started from a terminal inherits HC_TERMINAL_ID,
     so it only says which terminal to check first; it counts when that terminal's process is an ancestor."""
-    rank = ancestors()
+    line, programs = ancestors()
+    rank = {pid: i for i, pid in enumerate(line)}
 
     def distance(addr):
         try:
@@ -193,13 +209,19 @@ def whoami(terms):
             return None
         return min((rank[p] for p in pids if p in rank), default=None)
 
+    def found(addr, depth):
+        if not is_codex(terms[addr].get("agent")) and any(map(is_codex, programs[:depth])):
+            die("Codex is running inside the terminal of another agent here (%s): it is not on the team, and cannot speak "
+                "in that agent's name" % addr)
+        return addr
+
     hint = os.environ.get("HC_TERMINAL_ID")
     if hint in terms and distance(hint) is not None:
-        return hint
+        return found(hint, distance(hint))
     local = [a for a in terms if "/" not in a]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         near = [(d, a) for a, d in zip(local, pool.map(distance, local)) if d is not None]
-    return min(near)[1] if near else None
+    return found(min(near)[1], min(near)[0]) if near else None
 
 
 def lineage(terms, addr):
@@ -403,7 +425,7 @@ def wake(seat, addr):
     # Fixed text only: a woken agent must never read a post as if its operator or parent had typed it.
     text = "agent-wall: there are new posts for you on board %s. Read them with: %s inbox" % (
         seat.board, REMOTE_ME if "/" in addr else ME)
-    r = run([sys.executable, MSG, addr, text], timeout=150)
+    r = run([sys.executable, "-I", MSG, addr, text], timeout=150)
     return None if r.returncode == 0 else (r.stderr.strip().replace("herdr-msg: ", "") or "herdr-msg failed")
 
 
@@ -469,12 +491,21 @@ def deliver(seat, due, now):
                 print("  woke %s" % who)
 
 
-def read_file(path):
-    # Checked on the opened file; O_NONBLOCK because opening a FIFO would otherwise wait for a writer.
+def opened_path(fd):
+    if hasattr(fcntl, "F_GETPATH"):  # macOS
+        return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0"))
+    return os.readlink("/proc/self/fd/%d" % fd)
+
+
+def read_file(path, sandboxed):
+    # Checked on the opened file, not on the path; O_NONBLOCK because opening a FIFO would otherwise wait for a writer.
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode):
         die("%s is not an ordinary file" % path)
+    # This program reads outside a Codex helper's sandbox: it must not fetch what the sandbox may keep from the helper.
+    if sandboxed and (not opened_path(fd).startswith(TEMPORARY) or info.st_nlink > 1):
+        die("a Codex helper can post only a file of its own from a temporary folder, not %s" % path)
     if info.st_size > 4 * MAX_POST:  # UTF-8 uses at most 4 bytes for a character
         die("%s is larger than any post can be: post its path instead" % path)
     with os.fdopen(fd, "rb") as f:
@@ -486,7 +517,7 @@ def text_from(args):
         die("give the text, or - for standard input, or --file PATH", 2)
     try:
         raw = (args.text if args.seat and "/" in args.seat.me else  # from the bridge: the other machine has read it
-               read_file(args.file) if args.file else sys.stdin.read() if args.text == "-" else args.text)
+               read_file(args.file, not args.seat or is_codex(args.seat.terms[args.seat.me].get("agent"))) if args.file else sys.stdin.read() if args.text == "-" else args.text)
     except (OSError, UnicodeDecodeError) as e:
         die("cannot read the text: %s" % e)
     body = clean(raw)
@@ -612,6 +643,8 @@ def mark_read(seat, covered):
 
 def reader(args):
     if args.board:
+        if any(map(is_codex, ancestors()[1])):
+            die("from Codex, only the board of your own team can be read: leave out -b")
         return connect(args.board), args.board
     seat = seat_of(args).open()
     return seat.db, seat.board
@@ -1039,7 +1072,7 @@ def cmd_speak(args):
 
 def speak(machine, board, request):
     try:
-        r = run([sys.executable, ME, "speak", "%s/%s" % (machine, request.get("term")), board], timeout=190,
+        r = run([sys.executable, "-I", ME, "speak", "%s/%s" % (machine, request.get("term")), board], timeout=190,
                 stdin=json.dumps(request))
         return dict(json.loads(r.stdout), id=request["id"]) if r.stdout else {
             "id": request["id"], "code": 1, "out": "", "err": r.stderr[-500:] or "agent-wall: the bridge got no answer\n"}

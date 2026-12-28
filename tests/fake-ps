@@ -1,0 +1,13 @@
+#!/bin/sh
+# ==============================================================================
+#  Title        : ps stand-in
+#  File         : tests/fake-ps
+#  Description  : The real process list, in which the process named in $FAKE_HC/codex-pid looks like Codex
+#  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+#  Version      : 0.5.0
+#  Created      : 2026-12-28
+#  Updated      : 2026-12-28
+#  Runtime      : sh, awk
+# ==============================================================================
+codex=$(cat "$FAKE_HC/codex-pid" 2>/dev/null || echo none)
+/bin/ps "$@" | awk -v codex="$codex" '$1 == codex { print $1, $2, "/x/bin/codex"; next } { print }'

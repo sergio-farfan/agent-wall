@@ -1,0 +1,26 @@
+# ==============================================================================
+#  Title        : Codex rule: the agent wall
+#  File         : ~/.codex/rules/agent-wall.rules
+#  Description  : Lets Codex helpers use their team's shared board outside their sandbox. Nothing else is allowed.
+#  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+#  Created      : 2026-12-28
+#  Updated      : 2026-12-28
+#  License      : MIT, Copyright (c) 2026 Sergio Farfan <sergio.farfan@gmail.com>
+#  Runtime      : Codex execpolicy (prefix_rule)
+# ==============================================================================
+# The sandbox blocks hc, ps and the board file. agent-wall works out who calls from the process tree, refuses a Codex that
+# runs in another agent's terminal, and takes files from a Codex helper only from a temporary folder. The commands that open
+# a board, serve the web page or speak for other machines are not listed. Needs agent-wall 0.5.0 or later.
+# The full path only, never a "~/" form: Codex takes the quotes off '~/x' before it compares, the shell does not expand it,
+# and the command that runs is a folder named "~" in the current directory, which a sandboxed session can fill.
+# Remove this file to undo.
+prefix_rule(
+    pattern = ["/Users/YOU/.local/share/agent-wall/agent-wall",
+               ["rules", "inbox", "post", "read", "threads", "log", "who", "retract", "task"]],
+    decision = "allow",
+    justification = "Shared board of a Herdr team: reads and posts as the Codex helper that calls, on its own team's board.",
+    match = [["/Users/YOU/.local/share/agent-wall/agent-wall", "inbox"], "/Users/YOU/.local/share/agent-wall/agent-wall post 'found it'"],
+    not_match = [["~/.local/share/agent-wall/agent-wall", "inbox"], ["/Users/YOU/.local/share/agent-wall/agent-wall", "serve"],
+                 ["/Users/YOU/.local/share/agent-wall/agent-wall", "bridge", "x"], ["/Users/YOU/.local/share/agent-wall/agent-wall", "invite"],
+                 ["/Users/YOU/.local/share/agent-wall/agent-wall", "speak", "a/t1", "t1"], ["/Users/YOU/projects/git/agent-wall/agent-wall", "inbox"]],
+)

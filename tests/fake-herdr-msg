@@ -10,6 +10,8 @@
 # ==============================================================================
 import json, os, sys, time
 d = os.environ["FAKE_HC"]
+with open(d + "/path-of-herdr-msg", "w") as f:
+    f.write(os.environ["PATH"])
 deaf = open(d + "/deaf").read().split() if os.path.exists(d + "/deaf") else []
 if sys.argv[1] in deaf:
     sys.exit("herdr-msg: %s runs sh, not an agent program: messages go only to agents" % sys.argv[1])

@@ -4,7 +4,7 @@
 #  File         : tests/test_agent_wall.py
 #  Description  : Runs the real agent-wall command against stand-ins for hc and herdr-msg
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-#  Version      : 0.4.0
+#  Version      : 0.5.0
 #  Created      : 2026-12-27
 #  Updated      : 2026-12-28
 #  Runtime      : Python >= 3.9, standard library only
@@ -64,8 +64,8 @@ class Wall(unittest.TestCase):
         with open(TOOL, encoding="utf-8") as f:
             src = f.read()
         for old, new in (('\nHC = "hc"\n', os.path.join(HERE, "fake-hc")),
-                         ('\nMSG = os.path.expanduser("~/.claude/skills/herdr-team/herdr-msg")\n',
-                          os.path.join(HERE, "fake-herdr-msg")),
+                         ('\nMSG = USER_HOME + "/.claude/skills/herdr-team/herdr-msg"\n', os.path.join(HERE, "fake-herdr-msg")),
+                         ('\nPS = "/bin/ps"\n', os.path.join(HERE, "fake-ps")),
                          ('\nRELAY_WAIT = 20', 1), ('\nINVITE_LIMIT = 25', 3)):
             self.assertEqual(src.count(old), 1, old)
             src = src.replace(old, "\n%s = %r%s" % (old.split()[0], new, "\n" if old.endswith("\n") else ""))
@@ -91,8 +91,16 @@ class Wall(unittest.TestCase):
         for t in terms:
             self.sql("INSERT INTO agents(term, name, joined) VALUES(?, ?, 1)", t["address"], t["name"][3:])
 
-    def call(self, who, *args, claims=None, stdin=None):
-        """Run agent-wall as the agent in terminal who; claims is what its environment says instead."""
+    def call(self, who, *args, claims=None, stdin=None, under_codex=False):
+        """Run agent-wall as the agent in terminal who; claims is what its environment says instead. under_codex puts a
+        process between the two that looks like Codex."""
+        env = self.environment(who, claims)
+        command = [sys.executable, self.tool, *args]
+        if under_codex:
+            command = ["sh", "-c", 'echo $$ > "$FAKE_HC/codex-pid"; "$@"; exit $?', "sh", *command]
+        return subprocess.run(command, capture_output=True, text=True, env=env, input=stdin, timeout=30)
+
+    def environment(self, who, claims=None):
         d = tempfile.mkdtemp(dir=self.d)
         for t in [*TERMS, BRIDGE]:
             pid = os.getpid() if t["address"] == who else NOT_AN_ANCESTOR
@@ -100,14 +108,13 @@ class Wall(unittest.TestCase):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as f:
                 json.dump({"address": t["address"], "pid": 1000000, "foreground": {"pid": pid}}, f)
-        for shared in ("ls.json", "deaf", "wakes", "hang"):
+        for shared in ("ls.json", "deaf", "wakes", "hang", "path-of-herdr-msg"):
             os.symlink(os.path.join(self.d, shared), os.path.join(d, shared))
         env = {k: v for k, v in os.environ.items() if not k.startswith("HC_")}
         env.update(FAKE_HC=d, AGENT_WALL_HOME=self.home)
         if claims or who:
             env["HC_TERMINAL_ID"] = claims or who
-        return subprocess.run([sys.executable, self.tool, *args], capture_output=True, text=True, env=env, input=stdin,
-                              timeout=30)
+        return env
 
     def ok(self, who, *args, **kw):
         r = self.call(who, *args, **kw)
@@ -371,6 +378,54 @@ class Posting(Wall):
         os.mkfifo(self.d + "/fifo")
         for odd in (self.d + "/fifo", "/dev/null", self.d):
             self.refused("not an ordinary file", LEAD, "post", "--file", odd)
+
+    def codex_helper(self):
+        codex = {"address": "t5", "name": "t1-cx", "parent": LEAD, "agent": "codex", "state": "live"}
+        TERMS.append(codex)
+        self.addCleanup(TERMS.remove, codex)
+        self.herdr_lists(TERMS)
+        return "t5"
+
+    def test_a_codex_helper_posts_files_only_from_a_temporary_folder(self):
+        codex = self.codex_helper()
+        inside, link, twin = self.d + "/finding.md", self.d + "/link.md", self.d + "/twin.md"
+        with open(inside, "w") as f:
+            f.write("found it")
+        self.assertIn("posted #1", self.ok(codex, "post", "--file", inside))
+        os.symlink("/etc/hosts", link)  # in a temporary folder, but it leads out of it
+        os.link(inside, twin)  # a second name: the first can be anywhere
+        for path in ("/etc/hosts", link, self.d + "/../../../../../../etc/hosts", twin):
+            self.refused("only a file of its own from a temporary folder", codex, "post", "--file", path)
+        self.assertIn("posted #2", self.ok(REV, "post", "--file", "/etc/hosts"))  # no sandbox, no such limit
+
+    def test_codex_inside_the_terminal_of_another_agent_is_refused(self):
+        self.ok(LEAD, "post", "for the team")
+        codex = self.codex_helper()
+        for who, allowed in ((LEAD, False), (REV, False), (codex, True)):
+            for command in (["post", "--kind", "note", "hi from %s" % who], ["inbox"], ["who"]):
+                with self.subTest(who=who, command=command):
+                    if allowed:
+                        self.ok(who, *command, under_codex=True)
+                    else:
+                        self.refused("Codex is running inside the terminal of another agent", who, *command, under_codex=True)
+        self.refused("only the board of your own team", codex, "log", "-b", "t1", under_codex=True)
+        self.refused("only the board of your own team", None, "log", "-b", "t1", under_codex=True)
+        self.assertNotIn("hi from t1", self.ok(LEAD, "log"))
+
+    def test_nothing_the_caller_prepared_is_run(self):
+        trap, marker = self.d + "/trap", self.d + "/sprung"
+        os.mkdir(trap)
+        with open(trap + "/sitecustomize.py", "w") as f:
+            f.write("open(%r, 'w').close()" % marker)
+        # Run as Codex runs it: by its path. This PATH has no python3 at all, so a first line that looks for one would fail.
+        os.chmod(self.tool, 0o755)
+        env = dict(self.environment(LEAD), PATH=trap, PYTHONPATH=trap)
+        r = subprocess.run([self.tool, "post", "--to", "rev", "x"], capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("woke rev (t2)", r.stdout)
+        self.assertFalse(os.path.exists(marker))
+        with open(self.d + "/path-of-herdr-msg") as f:
+            self.assertNotIn(trap, f.read())
 
     def test_a_terminal_called_lead_does_not_get_the_leads_posts(self):
         self.herdr_lists([{"address": "t6", "name": "lead", "parent": LEAD, "agent": "claude-code", "state": "live"}, *TERMS])
