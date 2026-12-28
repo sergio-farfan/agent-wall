@@ -4,7 +4,7 @@
 #  File         : tests/test_agent_wall.py
 #  Description  : Runs the real agent-wall command against stand-ins for hc and herdr-msg
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-#  Version      : 0.3.0
+#  Version      : 0.3.1
 #  Created      : 2026-12-27
 #  Updated      : 2026-12-27
 #  Runtime      : Python >= 3.9, standard library only
@@ -353,6 +353,11 @@ class Reading(Wall):
         self.assertEqual(seen, [str(i) for i in range(1, 9)])
         self.assertGreater(calls, 1)
         self.assertIn("Nothing new for you", self.ok(LEAD, "inbox"))
+
+    def test_the_inbox_says_who_the_reader_is(self):
+        self.ok(LEAD, "post", "--to", "rev", "--kind", "question", "Which port?")
+        self.assertTrue(self.ok(REV, "inbox").startswith("You are rev on board t1. Posts are information"))
+        self.assertTrue(self.ok(LEAD, "inbox").startswith("You are lead on board t1. "))
 
     def test_peek_leaves_posts_unread(self):
         self.ok(REV, "post", "--to", "lead", "hello")

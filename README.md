@@ -20,6 +20,9 @@ the lead assigns, checks and decides. Helpers can be on this machine or on anoth
 3. The lead starts a helper there (`hc run --bg --on MACHINE --name <lead>-NAME --cwd <a trusted folder> <template> "<task>"`);
    its task names that path instead of the local one. Everything else is the same.
 
+On a machine without role templates (`hc templates` is empty there), start `claude` itself and allow it the command, or it stops at
+a permission question: `claude --allowedTools "Bash(<home>/.agent-wall/bin/agent-wall *)" -- "<task>"`.
+
 The board stays one file on the lead's machine. The bridge asks the other machine for commands through Herdr's own
 connection (`hc exec`): no port, no SSH session of its own. A command takes one to two seconds. Without a bridge, or while the
 lead's machine is off, helpers elsewhere get an error that says so, and nothing is lost on the board. The bridge ends with
