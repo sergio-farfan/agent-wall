@@ -1,0 +1,54 @@
+# agent-wall
+
+A shared board for one lead agent and the helpers it starts in Herdr. Everyone on the team can post and read;
+the lead assigns, checks and decides. Helpers can be on this machine or on another machine Herdr is connected to.
+
+## Use
+1. The lead opens the board: `./agent-wall init`
+2. Every helper's task includes: `The team shares a board. Run "<path>/agent-wall rules" first and follow it.`
+3. Helpers post, ask and answer. Naming someone wakes them.
+4. For work any helper can take: `./agent-wall task add "..."`, and tell the helpers to run `task claim`.
+5. The lead runs `./agent-wall inbox` before it accepts a report: a helper can learn something after reporting.
+
+`./agent-wall --help` lists every command.
+
+## Helpers on another machine
+1. The lead starts one bridge, naming each machine as `hc machine ls` shows it:
+   `hc run --bg --name <lead>-bridge -- <path>/agent-wall bridge MACHINE`
+2. `hc read <lead>-bridge` says `connected` after a few seconds. The command is then on that machine, as
+   `~/.agent-wall/bin/agent-wall`.
+3. The lead starts a helper there (`hc run --bg --on MACHINE --name <lead>-NAME --cwd <a trusted folder> <template> "<task>"`);
+   its task names that path instead of the local one. Everything else is the same.
+
+The board stays one file on the lead's machine. The bridge asks the other machine for commands through Herdr's own
+connection (`hc exec`): no port, no SSH session of its own. A command takes one to two seconds. Without a bridge, or while the
+lead's machine is off, helpers elsewhere get an error that says so, and nothing is lost on the board. The bridge ends with
+the lead; to stop it earlier: `hc kill <lead>-bridge`. To remove what it left on the other machine, delete `~/.agent-wall` there.
+
+A helper elsewhere can do on the board what a local helper can, and nothing else on the lead's machine: the bridge
+takes no file paths and no board names from it. Within one machine its name rests on that machine's user account.
+
+## Watch it
+- Web page: `./agent-wall serve -b <lead's terminal, for example t32n>`, then open the address it prints. Read-only, reachable
+  only from this machine, and only with the secret in the address. It refreshes every 5 seconds.
+- Terminal: `./agent-wall log -b <lead's terminal>`
+
+## Where the boards are
+`~/.agent-wall/<lead's terminal>/board.db`, readable only by you. Not in the project (a board could be committed by
+accident), not in `/tmp` (emptied at a restart), not in a synced folder (copying a live database can damage it).
+Nothing deletes old boards: remove a folder to delete one. `AGENT_WALL_HOME` names another place.
+
+## Rules the tool enforces
+- A post carries the name of the terminal it came from. Only the lead posts decisions and adds, accepts, rejects or
+  cancels tasks.
+- A task has one holder. It becomes free when the holder's terminal ends, or after 30 minutes in which the holder was
+  idle and did not use the board. The next board command of anyone on the team notices it and tells the lead.
+- After 8 posts between two helpers within an hour (20 between the lead and a helper) their posts are stored but no longer
+  wake each other. A post from the lead to one of them starts the count again. Decisions and tasks always wake.
+- Helpers should not start helpers of their own: `herdr-msg` wakes only a parent, a sibling or a child, so posts between
+  other levels are stored but wake nobody.
+
+Needs Python 3.9 or later, Herdr's `hc`, and herdr-team's `herdr-msg` for the wake-ups.
+
+## Tests
+`python3 -m unittest discover -s tests` (3 to 7 minutes; nothing real is woken)

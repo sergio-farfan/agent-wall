@@ -1,0 +1,19 @@
+# ==============================================================================
+#  Title        : herdr-msg stand-in
+#  File         : tests/fake-herdr-msg
+#  Description  : Records each wake-up in $FAKE_HC/wakes; fails for the terminals listed in $FAKE_HC/deaf, takes 15 seconds for those in $FAKE_HC/slow
+#  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+#  Version      : 0.1.0
+#  Created      : 2026-12-27
+#  Updated      : 2026-12-27
+#  Runtime      : Python >= 3.9, standard library only
+# ==============================================================================
+import json, os, sys, time
+d = os.environ["FAKE_HC"]
+deaf = open(d + "/deaf").read().split() if os.path.exists(d + "/deaf") else []
+if sys.argv[1] in deaf:
+    sys.exit("herdr-msg: %s runs sh, not an agent program: messages go only to agents" % sys.argv[1])
+if os.path.exists(d + "/slow") and sys.argv[1] in open(d + "/slow").read().split():
+    time.sleep(15)
+with open(d + "/wakes", "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")

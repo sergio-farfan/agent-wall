@@ -1,0 +1,22 @@
+#!/bin/sh
+# ==============================================================================
+#  Title        : hc stand-in
+#  File         : tests/fake-hc
+#  Description  : Answers "ls", "get" and "machine ls" from the files in $FAKE_HC; "exec" runs here, as another machine
+#  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+#  Version      : 0.1.0
+#  Created      : 2026-12-27
+#  Updated      : 2026-12-27
+#  Runtime      : sh
+# ==============================================================================
+case "$1" in
+  ls) cat "$FAKE_HC/ls.json" ;;
+  get) cat "$FAKE_HC/$2.json" ;;
+  machine) cat "$FAKE_HC/ls.json" ;;
+  exec) # "another machine" is the folder $FAKE_FARM, with a home and an hc of its own
+    if [ -e "$FAKE_FARM/unplugged" ]; then echo "farm cannot be reached" >&2; exit 1; fi
+    shift; echo "$*" >> "$FAKE_FARM/exec.log"
+    while [ $# -gt 1 ]; do shift; done
+    HOME="$FAKE_FARM" FAKE_HC="$FAKE_FARM/hc" exec env -u AGENT_WALL_HOME sh -c "$1" ;;
+  *) echo "fake-hc: unexpected $*" >&2; exit 64 ;;
+esac
