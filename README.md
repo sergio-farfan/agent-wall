@@ -3,7 +3,13 @@
 A shared board for one lead agent and the helpers it starts in Herdr. Everyone on the team can post and read;
 the lead assigns, checks and decides. Helpers can be on this machine or on another machine Herdr is connected to.
 
-## Use
+## With the launchers
+With `Board: on` in herdr-team's `profile.md`, `herdr-launch` and `herdr-agent` run `agent-wall invite` for each helper: it opens
+the board if there is none and gives the helper the sentences it needs. Reviewers are left out unless the launch says
+`--board`. The launchers use the installed copy, `~/.local/share/agent-wall/agent-wall`, not the one in this folder:
+`install -m 755 agent-wall ~/.local/share/agent-wall/agent-wall` updates it.
+
+## Use by hand
 1. The lead opens the board: `./agent-wall init`
 2. Every helper's task includes: `The team shares a board. Run "<path>/agent-wall rules" first and follow it.`
 3. Helpers post, ask and answer. Naming someone wakes them.

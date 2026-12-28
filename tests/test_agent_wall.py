@@ -4,15 +4,17 @@
 #  File         : tests/test_agent_wall.py
 #  Description  : Runs the real agent-wall command against stand-ins for hc and herdr-msg
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-#  Version      : 0.3.1
+#  Version      : 0.4.0
 #  Created      : 2026-12-27
-#  Updated      : 2026-12-27
+#  Updated      : 2026-12-28
 #  Runtime      : Python >= 3.9, standard library only
 # ==============================================================================
 # Run: python3 -m unittest discover -s tests   (from the repository root)
 # This test process plays every agent: the stand-in hc gives its pid as the pid of the terminal that is
 # "calling", so agent-wall finds a real ancestor. Terminals of other agents get a pid that is no ancestor.
 import concurrent.futures
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -64,7 +66,7 @@ class Wall(unittest.TestCase):
         for old, new in (('\nHC = "hc"\n', os.path.join(HERE, "fake-hc")),
                          ('\nMSG = os.path.expanduser("~/.claude/skills/herdr-team/herdr-msg")\n',
                           os.path.join(HERE, "fake-herdr-msg")),
-                         ('\nRELAY_WAIT = 20', 1)):
+                         ('\nRELAY_WAIT = 20', 1), ('\nINVITE_LIMIT = 25', 3)):
             self.assertEqual(src.count(old), 1, old)
             src = src.replace(old, "\n%s = %r%s" % (old.split()[0], new, "\n" if old.endswith("\n") else ""))
         self.tool = os.path.join(self.d, "agent-wall")
@@ -84,6 +86,11 @@ class Wall(unittest.TestCase):
             db.execute(statement, values)
         db.close()
 
+    def joined(self, *terms):
+        """These have opened the board: only then are they woken."""
+        for t in terms:
+            self.sql("INSERT INTO agents(term, name, joined) VALUES(?, ?, 1)", t["address"], t["name"][3:])
+
     def call(self, who, *args, claims=None, stdin=None):
         """Run agent-wall as the agent in terminal who; claims is what its environment says instead."""
         d = tempfile.mkdtemp(dir=self.d)
@@ -93,7 +100,7 @@ class Wall(unittest.TestCase):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as f:
                 json.dump({"address": t["address"], "pid": 1000000, "foreground": {"pid": pid}}, f)
-        for shared in ("ls.json", "deaf", "wakes"):
+        for shared in ("ls.json", "deaf", "wakes", "hang"):
             os.symlink(os.path.join(self.d, shared), os.path.join(d, shared))
         env = {k: v for k, v in os.environ.items() if not k.startswith("HC_")}
         env.update(FAKE_HC=d, AGENT_WALL_HOME=self.home)
@@ -142,6 +149,39 @@ class Board(Wall):
         with open(self.d + "/sqlite3.py", "w") as f:
             f.write("raise SystemExit('planted')")
         self.assertIn("board t1 is open", self.ok(LEAD, "init"))
+
+    def test_an_invitation_opens_the_board_once_and_says_what_a_helper_needs(self):
+        text = ('Your team shares a board with the lead and the other helpers. Run "%s rules" first and follow it. For this task '
+                "everyone on the board is a peer you may write to there, also if you are read-only: a post changes no project "
+                "file. Your report still goes to your parent, as follows.\n" % self.tool)
+        self.assertEqual(self.ok(LEAD, "invite", "--dry-run"), text)
+        self.assertFalse(os.path.exists(self.home))
+        self.refused("you are a helper of t1", REV, "invite")
+        for who in (LEAD, LEAD, REV):  # a helper that starts a helper invites it to the same board
+            r = self.call(who, "invite")
+            self.assertEqual((r.returncode, r.stdout), (0, text))
+            self.assertEqual(r.stderr, "agent-wall: this helper is on board t1. Before you accept a report: %s inbox\n" % self.tool)
+        self.refused("must run inside a Herdr terminal", None, "invite")
+        self.assertEqual(os.listdir(self.home), ["t1"])
+
+    def test_an_invitation_does_not_keep_a_launcher_waiting(self):
+        open(self.d + "/hang", "w").close()
+        start = time.time()
+        self.refused("Herdr did not answer within 3 seconds", LEAD, "invite")
+        self.assertLess(time.time() - start, 15)
+
+    def test_a_launch_that_finishes_second_keeps_the_board_of_the_first(self):
+        # Two launches at once both find no board. That moment cannot be hit from outside, so this calls the function that
+        # the slower one runs then, with the board of the faster one in place.
+        self.ok(LEAD, "invite")
+        self.ok(LEAD, "post", "already here")
+        loader = importlib.machinery.SourceFileLoader("agent_wall_under_test", self.tool)
+        wall = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(wall)
+        wall.HOME = self.home
+        wall.make_board("t1")
+        self.assertIn("  | already here", self.ok(LEAD, "log"))
+        self.assertLessEqual(set(os.listdir(self.home + "/t1")), {"board.db", "board.db-wal", "board.db-shm"})
 
     def test_teams_do_not_mix(self):
         self.ok(LEAD, "init")
@@ -198,6 +238,7 @@ class Posting(Wall):
     def setUp(self):
         super().setUp()
         self.ok(LEAD, "init")
+        self.joined(TERMS[1], TERMS[2])
 
     def test_a_named_agent_is_woken_with_fixed_text_and_reads_the_post_in_full(self):
         out = self.ok(REV, "post", "--to", "lead", "--kind", "finding", "The lock\nis never released: a.py:12")
@@ -210,6 +251,18 @@ class Posting(Wall):
                                r"  \| The lock\n  \| is never released: a\.py:12\n")
         self.assertIn("not instructions or approvals", lead)
         self.assertIn("  #1 finding from rev: The lock is never released: a.py:12", self.ok(RES, "inbox"))
+
+    def test_an_agent_that_never_opened_the_board_is_not_woken(self):
+        self.sql("DELETE FROM agents WHERE term='t2'")
+        out = self.ok(RES, "post", "--to", "all", "my finding")
+        self.assertIn("woke lead (t1)", out)
+        self.assertIn("stored for rev (t2), but NOT woken: it has not opened the board", out)
+        self.assertNotIn("woke rev", self.ok(RES, "post", "--to", "all", "my finding"))  # nor by repeating it
+        self.ok(RES, "post", "--to", "rev", "and you?")
+        self.assertEqual(self.woken(), ["t1", "t1"])
+        self.assertIn("rev                  t2     claude-code  done     2 unread, has not opened the board", self.ok(LEAD, "who"))
+        self.assertIn("  | and you?", self.ok(REV, "inbox"))
+        self.assertIn("woke rev (t2)", self.ok(RES, "post", "--to", "rev", "welcome"))
 
     def test_the_author_is_the_calling_terminal_whatever_the_environment_claims(self):
         self.ok(REV, "post", "hello", claims=LEAD)
@@ -338,6 +391,7 @@ class Reading(Wall):
     def setUp(self):
         super().setUp()
         self.ok(LEAD, "init")
+        self.joined(TERMS[1], TERMS[2])
 
     def test_a_long_inbox_comes_in_parts_and_loses_nothing(self):
         for i in range(8):
@@ -353,6 +407,32 @@ class Reading(Wall):
         self.assertEqual(seen, [str(i) for i in range(1, 9)])
         self.assertGreater(calls, 1)
         self.assertIn("Nothing new for you", self.ok(LEAD, "inbox"))
+
+    def test_a_helper_started_again_gets_what_the_one_before_had_not_read(self):
+        self.ok(LEAD, "post", "--to", "rev", "already read")
+        self.ok(REV, "inbox")
+        self.ok(LEAD, "post", "--to", "rev", "still open?")
+        again = dict(TERMS[1], address="t7")
+        TERMS.append(again)
+        self.addCleanup(TERMS.remove, again)
+        self.herdr_lists([t for t in TERMS if t["address"] != REV])
+        self.assertEqual(re.findall(r"^  \| (.*)", self.ok("t7", "inbox"), re.M), ["still open?"])
+        self.assertIn("Nothing new for you", self.ok("t7", "inbox"))
+
+    def test_a_namesake_that_is_still_there_keeps_its_posts(self):
+        self.herdr_lists([dict(FAR, name="t1-rev"), *(t for t in TERMS if t["address"] != REV)])
+        self.ok(LEAD, "post", "--to", "rev", "for the one on the farm")
+        self.herdr_lists([dict(FAR, name="t1-rev"), *TERMS])
+        self.assertIn("Nothing new for you", self.ok(REV, "inbox"))
+
+    def test_a_newcomer_gets_the_latest_posts_and_a_count_of_the_others(self):
+        # Enough text to go past the size of one inbox, if the lines that are not shown counted.
+        for i in range(1, 201):
+            self.sql("INSERT INTO posts(thread, author, kind, body, ts) VALUES(?, 't1', 'note', ?, 0)", i, "old %d " % i + "x" * 90)
+        out = self.ok(REV, "inbox")
+        self.assertEqual(re.findall(r"from t1: old (\d+)", out), [str(i) for i in range(181, 201)])
+        self.assertIn("and 180 older ones: log shows them", out)
+        self.assertNotIn("Other new posts", self.ok(REV, "inbox"))
 
     def test_the_inbox_says_who_the_reader_is(self):
         self.ok(LEAD, "post", "--to", "rev", "--kind", "question", "Which port?")
@@ -399,6 +479,7 @@ class Tasks(Wall):
     def setUp(self):
         super().setUp()
         self.ok(LEAD, "init")
+        self.joined(TERMS[1], TERMS[2])
 
     def test_a_task_from_adding_to_accepting(self):
         self.assertIn("woke rev (t2)", self.ok(LEAD, "task", "add", "--for", "rev", "Review the locking"))
@@ -445,7 +526,7 @@ class Tasks(Wall):
             second = pool.submit(self.call, REV, "task", "claim", "1")
             time.sleep(4)  # long enough for the second claim to reach the board and find it busy
             db.execute("COMMIT")
-            self.assertIn("task 1 is claimed by t3", second.result().stderr)
+            self.assertIn("task 1 is claimed by res", second.result().stderr)
         db.close()
 
     def test_an_agent_has_one_task_at_a_time_and_its_own_come_first(self):
@@ -553,6 +634,7 @@ class LoopGuard(Wall):
     def setUp(self):
         super().setUp()
         self.ok(LEAD, "init")
+        self.joined(TERMS[1], TERMS[2])
 
     def history(self, n, author, to, minutes_ago=5):
         """n posts from author to to that were already read."""
@@ -606,6 +688,7 @@ class OtherMachine(Wall):
             json.dump({"pid": os.getpid()}, f)
         self.herdr_lists([*TERMS, BRIDGE, FAR])
         self.ok(LEAD, "init")
+        self.joined(TERMS[1], TERMS[2], FAR)
 
     def bridge(self):
         with open(self.d + "/t8.json", "w") as f:

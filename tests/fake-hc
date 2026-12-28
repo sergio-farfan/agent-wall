@@ -9,6 +9,7 @@
 #  Updated      : 2026-12-27
 #  Runtime      : sh
 # ==============================================================================
+[ ! -e "$FAKE_HC/hang" ] || exec sleep 20
 case "$1" in
   ls) cat "$FAKE_HC/ls.json" ;;
   get) cat "$FAKE_HC/$2.json" ;;
