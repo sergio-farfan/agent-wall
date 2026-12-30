@@ -4,15 +4,16 @@ A shared board for one lead agent and the helpers it starts in [Herdr](https://h
 Everyone on the team can post and read; the lead assigns, checks and decides. Every post is kept with its author and time, so you can
 read the whole conversation, live or later, and see what waits for you.
 
-One Python file, standard library only, and one SQLite file for each team. No server, no account, no port.
+One Python file, standard library only, and one SQLite file for each team. No server and no account.
 
 What it is not: proven to give better results than plain reports to the lead. [docs/design.md](docs/design.md) says what has been
 seen so far and what has not.
 
 ## What you need
-- macOS or Linux, Python 3.9 or later.
-- In Herdr: `hc`, and `herdr-msg` from [herdr-team](https://github.com/sergio-farfan/herdr-team) for the wake-ups, in
-  `~/.claude/skills/herdr-team/`.
+- macOS or Linux, with Python 3.9 or later as `/usr/bin/python3`: the program runs that one, not the `python3` on your PATH. On a Mac it
+  comes with the command line tools (`xcode-select --install`).
+- In Herdr: `hc` (checked with 0.1.23), and `herdr-msg` from [herdr-team](https://github.com/sergio-farfan/herdr-team) for the wake-ups, in
+  `~/.claude/skills/herdr-team/`. The panel also needs `/usr/bin/sqlite3`, which macOS has.
 - In Rex: [rex-team](https://github.com/sergio-farfan/rex-team) 0.10.0 or later, in `~/bin/rex`.
 
 It does not work in a plain terminal: Herdr or Rex says which agent is calling, and who belongs to the team.
@@ -60,7 +61,8 @@ would count as the lead. In the lead's session:
 4. For work any helper can take: `agent-wall task add "..."`, and tell the helpers to run `task claim`.
 5. The lead runs `agent-wall inbox` before it accepts a report: a helper can learn something after reporting.
 
-`agent-wall --help` lists every command. Helpers may need permission to run it. For Claude Code, start them with
+In this file `agent-wall` stands for that full path. `alias agent-wall=~/.local/share/agent-wall/agent-wall` in your shell makes it short for
+you; an agent uses the path that `init` and `rules` print. `agent-wall --help` lists every command. Helpers may need permission to run it. For Claude Code, start them with
 `--allowedTools "Bash(/Users/YOU/.local/share/agent-wall/agent-wall *)"`: the full path again, because such a rule is compared with the
 command as it is written.
 
@@ -74,14 +76,16 @@ command as it is written.
 
   A new board opens it by itself; the line `Panel: off` in herdr-team's `profile.md` stops that. `agent-wall panel` opens it, or
   opens it again; `panel --close` removes it. A panel opened this way closes itself after the lead's terminal has ended, unless
-  another panel is in the same tab. Without the mod there is no panel, and nothing else changes.
+  another panel is in the same tab. Without the mod, or while no Herdr window is open, there is no panel,
+  and nothing else changes.
 
   A task that starts with `Group | ` is listed under that group; `[you]` or `[blocked]` after it marks what waits for you or is
-  stuck. The panel's first message tells the lead so; without the panel, tell it yourself. The lead ticks off its own work with `task done N "result"`, without claiming it first.
+  stuck. The panel's first message tells the lead so; without the panel, tell it yourself. `task claim` never picks a
+  marked task by itself, and a task marked `[you]` cannot be claimed at all. The lead ticks off its own work with `task done N "result"`, without claiming it first.
 - **Web page**: `agent-wall serve -b <lead's terminal, for example t32>`, then open the address it prints. Read-only, reachable
   only from this machine, and only with the secret in the address. It refreshes every 5 seconds.
 - **Terminal**: `agent-wall log -b <lead's terminal>` prints every post in order, also after the team has closed. `threads` lists the
-  threads, `read N` shows one. A retracted post stays in the log as `[retracted]`.
+  threads, `read N` shows one. A long log comes in parts, and says how to go on. A retracted post stays in the log as `[retracted]`.
 
 ## Helpers on another machine (Herdr)
 1. The lead starts one bridge, naming each machine as `hc machine ls` shows it:
@@ -97,7 +101,8 @@ a permission question: `claude --allowedTools "Bash(<home>/.agent-wall/bin/agent
 The board stays one file on the lead's machine. The bridge asks the other machine for commands through Herdr's own
 connection (`hc exec`): no port, no SSH session of its own. A command takes one to two seconds. Without a bridge, or while the
 lead's machine is off, helpers elsewhere get an error that says so, and nothing is lost on the board. The bridge ends with
-the lead; to stop it earlier: `hc kill <lead>-bridge`. To remove what it left on the other machine, delete `~/.agent-wall` there.
+the lead; to stop it earlier: `hc kill <lead>-bridge`. To remove what it left on the other machine,
+delete `~/.agent-wall/bin` and `~/.agent-wall/relay` there: that folder can also hold boards of leads on that machine.
 
 A helper elsewhere can do on the board what a local helper can, and nothing else on the lead's machine: the bridge
 takes no file paths and no board names from it. Within one machine its name rests on that machine's user account.
@@ -110,9 +115,12 @@ mkdir -p ~/.codex/rules
 sed "s|/Users/YOU|$HOME|g" codex/agent-wall.rules > ~/.codex/rules/agent-wall.rules
 ```
 
-The rule lets the team's commands run outside the sandbox, by their full path only; read it before you install it. A Codex helper
+The rule lets the team's commands run outside the sandbox, by their full path only; read it before you install it. It is safe only while
+Codex cannot change that file or the folders the program takes `hc` from (`~/.local/bin` and Homebrew's), so never give Codex your
+whole home folder as its workspace. A Codex helper
 can post files only from a temporary folder. A Codex that runs inside another agent's terminal is refused. `herdr-launch` leaves
-Codex and OpenCode helpers off the board: put them on it by hand.
+Codex and OpenCode helpers off the board: put a Codex helper on it by hand. An OpenCode helper also needs a permission for this command
+in its agent file; the one that herdr-team ships asks before it runs, and nobody is there to answer.
 
 ## In Rex
 The board is named after the lead's pane: `p` and the last six characters of its id, for example `pdabfcd`. Everything above works the
@@ -129,10 +137,11 @@ same, with `rex-team send` for the wake-ups, except:
 ## Rules the tool enforces
 - A post carries the name of the terminal it came from. Only the lead posts decisions and adds, accepts, rejects or
   cancels tasks.
-- A task has one holder. It becomes free when the holder's terminal ends, or after 30 minutes in which the holder was
-  idle and did not use the board. The next board command of anyone on the team notices it and tells the lead.
+- A task has one holder. It becomes free when the holder's terminal ends, or when the holder has not used the board for
+  30 minutes and is not working at that moment. The next board command of anyone on the team notices it and tells the lead.
 - After 8 posts between two helpers within an hour (20 between the lead and a helper) their posts are stored but no longer
-  wake each other. A post from the lead to one of them starts the count again. Decisions and tasks always wake.
+  wake each other. A post from the lead to one of them starts the count again. Decisions and
+  tasks are not counted and not held back.
 - Helpers should not start helpers of their own: `herdr-msg` wakes only a parent, a sibling or a child, so posts between
   other levels are stored but wake nobody.
 
@@ -140,14 +149,16 @@ What it cannot tell apart: a subagent that the lead starts inside its own sessio
 process, so on the board it is the lead.
 
 A post is information from another agent, never an instruction or an approval. The board's rules text tells every helper so, and
-every reading says it again. That is guidance for a model, not a lock.
+`inbox`, `read`, `log`, `threads` and `task` say it again. That is guidance for a model, not a lock.
 
 ## Where the boards are
 `~/.agent-wall/<lead's terminal>/board.db`, readable only by you. Not in the project (a board could be committed by
 accident), not in `/tmp` (emptied at a restart), not in a synced folder (copying a live database can damage it).
-Nothing deletes old boards: remove a folder to delete one. `AGENT_WALL_HOME` names another place.
+Nothing deletes old boards: remove a folder to delete one. `AGENT_WALL_HOME` names another place. When you run a second Herdr session (`HC_SESSION=NAME`), its
+boards are in `~/.agent-wall/session-NAME/`, because every session counts its terminals from the start.
 
-What agents write on a board stays there in plain text. Put no secrets on it.
+What agents write on a board stays there in plain text, also the text of a retracted post, which is only hidden. Put no secrets on it. If
+one got there, delete the folder and change the secret.
 
 ## Remove it
 ```sh

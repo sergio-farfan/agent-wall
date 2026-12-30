@@ -4,9 +4,9 @@
 #  File         : tests/fake-hc
 #  Description  : Answers "ls", "get" and "machine ls" from the files in $FAKE_HC; "exec" runs here, as another machine
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-#  Version      : 0.1.0
+#  Version      : 0.7.1
 #  Created      : 2026-12-27
-#  Updated      : 2026-12-27
+#  Updated      : 2026-12-30
 #  License      : MIT (see LICENSE)
 #  Repository   : https://github.com/sergio-farfan/agent-wall
 #  Runtime      : sh
@@ -14,12 +14,17 @@
 [ ! -e "$FAKE_HC/hang" ] || exec sleep 20
 case "$1" in
   ls) cat "$FAKE_HC/ls.json" ;;
-  get) cat "$FAKE_HC/$2.json" ;;
+  get) # hc 0.1.23: errors are JSON on standard error; not_found and exit 3 for a terminal that is not there
+    if [ -e "$FAKE_HC/$2.json" ]; then cat "$FAKE_HC/$2.json"
+    elif grep -qx "$2" "$FAKE_HC/still-there" 2>/dev/null; then echo "{\"address\":\"$2\",\"state\":\"live\"}"
+    elif [ -e "$FAKE_HC/slow-machine" ]; then echo '{"error":{"kind":"unavailable","message":"farm is unreachable"}}' >&2; exit 5
+    else echo '{"error":{"hint":"see `hc ls --all`","kind":"not_found","message":"no terminal"}}' >&2; exit 3; fi ;;
   machine) cat "$FAKE_HC/ls.json" ;;
   exec) # "another machine" is the folder $FAKE_FARM, with a home and an hc of its own
     if [ -e "$FAKE_FARM/unplugged" ]; then echo "farm cannot be reached" >&2; exit 1; fi
     shift; echo "$*" >> "$FAKE_FARM/exec.log"
-    while [ $# -gt 1 ]; do shift; done
-    HOME="$FAKE_FARM" FAKE_HC="$FAKE_FARM/hc" exec env -u AGENT_WALL_HOME sh -c "$1" ;;
+    # The words after the options are a program and its arguments; hc --help promises no shell.
+    while :; do case "$1" in -i) shift ;; --on|--timeout) shift 2 ;; *) break ;; esac; done
+    HOME="$FAKE_FARM" FAKE_HC="$FAKE_FARM/hc" exec env -u AGENT_WALL_HOME "$@" ;;
   *) echo "fake-hc: unexpected $*" >&2; exit 64 ;;
 esac

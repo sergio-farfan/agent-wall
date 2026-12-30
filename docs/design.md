@@ -12,7 +12,7 @@ Author: Sergio Farfan. December 2026.
 | A wake-up holds fixed text only, never the post | A woken agent must not read a post as if its user or its parent had typed it |
 | The author comes from the process tree, not from an option | An agent cannot post as another by mistake |
 | Only the lead can post a `decision` | A peer must not be able to give permission |
-| Claims expire only for a holder that is idle and silent | An agent ends its turn and cannot renew a claim in a loop |
+| Claims expire only for a holder that is not working and has not used the board for 30 minutes | An agent ends its turn and cannot renew a claim in a loop |
 | The loop guard stops wake-ups, not posts | Nothing is lost, and two agents cannot keep each other busy |
 | Reviewers stay off the board by default | On it they would read each other's findings, and a second opinion would not be one |
 
@@ -44,4 +44,7 @@ No code was taken from them.
 - What Herdr lists while its core restarts: a helper that is missing from the list for a moment would lose its claim.
 - Two lead machines that serve the same remote machine and have the same terminal id would take each other's requests. Such a request
   is refused, not run.
+- Whether Herdr ever gives a new terminal the address of an old one. Its board would still be there, and the new terminal would be its
+  lead. Remove the folder of a board you no longer need.
+- Boards of a second Herdr session (`HC_SESSION`): tested with a stand-in, not with a real second session.
 - Naming all 100 agents at once: each wake-up is a program run of its own.

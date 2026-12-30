@@ -11,5 +11,6 @@
 #  Repository   : https://github.com/sergio-farfan/agent-wall
 #  Runtime      : sh, awk
 # ==============================================================================
+[ ! -e "$FAKE_HC/no-ps" ] || exit 1
 codex=$(cat "$FAKE_HC/codex-pid" 2>/dev/null || echo none)
 /bin/ps "$@" | awk -v codex="$codex" '$1 == codex { print $1, $2, "/x/bin/codex"; next } { print }'

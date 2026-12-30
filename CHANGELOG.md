@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.1 (30 December 2026)
+From the reviews before the first announcement.
+- The lead's own `task done` no longer counts as unread for the lead.
+- A helper that hands in its work after the lead's terminal has ended gets an answer instead of an error.
+- `task claim` does not hand out tasks marked `[you]` or `[blocked]`, and refuses one marked `[you]` by number.
+- A helper on another machine keeps its task when Herdr leaves it out of a list because its machine answers slowly: it is asked for by name
+  first.
+- A second Herdr session (`HC_SESSION`) has boards of its own.
+- A helper that is started again gets all unread posts of the one before in full, not only the first page.
+- What happened to a task cannot be retracted.
+- `init` prints the sentence for the helpers also when the board is already open. A long log says how to go on with `-b`.
+- A helper whose name is the address of another terminal goes by its own address.
+- Posts of another day show their date in `log`, `read` and `inbox`.
+- The bridge asks for a shell where it needs one, and takes answers only under the name of a request.
+- When the list of processes cannot be read, the message says so. `--version`.
+
 ## 0.7.0 (29 December 2026)
 - A panel beside the lead in Herdr: tasks in groups, helpers and posts. A new board opens it by itself; `Panel: off` stops that.
 - `task done` also works for the lead on an open task it did itself.

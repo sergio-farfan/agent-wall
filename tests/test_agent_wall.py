@@ -4,9 +4,9 @@
 #  File         : tests/test_agent_wall.py
 #  Description  : Runs the real agent-wall command against stand-ins for hc, herdr-app, herdr-msg, rex-team and agent-mux
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-#  Version      : 0.7.0
+#  Version      : 0.7.1
 #  Created      : 2026-12-27
-#  Updated      : 2026-12-29
+#  Updated      : 2026-12-30
 #  License      : MIT (see LICENSE)
 #  Repository   : https://github.com/sergio-farfan/agent-wall
 #  Runtime      : Python >= 3.9, standard library only
@@ -75,7 +75,7 @@ class Wall(unittest.TestCase):
                          ('\nAPP = "herdr-app"\n', os.path.join(HERE, "fake-herdr-app")),
                          ('\nPANEL_MOD = USER_HOME + "/.config/herdr-app/mods/agent-wall/main.js"\n', self.d + "/main.js"),
                          ('\nPROFILE = USER_HOME + "/.claude/skills/herdr-team/profile.md"\n', self.d + "/profile.md"),
-                         ('\nRELAY_WAIT = 20', 1), ('\nINVITE_LIMIT = 25', 3)):
+                         ('\nRELAY_WAIT = 20', 1)):
             self.assertEqual(src.count(old), 1, old)
             src = src.replace(old, "\n%s = %r%s" % (old.split()[0], new, "\n" if old.endswith("\n") else ""))
         self.tool = os.path.join(self.d, "agent-wall")
@@ -118,7 +118,7 @@ class Wall(unittest.TestCase):
             with open(path, "w") as f:
                 json.dump({"address": t["address"], "pid": 1000000, "foreground": {"pid": pid}}, f)
         for shared in ("ls.json", "deaf", "wakes", "hang", "path-of-herdr-msg", "window.json", "window-log", "window-hangs",
-                       "window-asked", "closed-by-hand"):
+                       "window-asked", "closed-by-hand", "no-ps", "still-there", "slow-machine"):
             os.symlink(os.path.join(self.d, shared), os.path.join(d, shared))
         env = {k: v for k, v in os.environ.items() if not k.startswith(("HC_", "REX_"))}
         env.update(FAKE_HC=d, AGENT_WALL_HOME=self.home)
@@ -152,7 +152,9 @@ class Board(Wall):
         self.refused("no board for this team", REV, "inbox")
         self.ok(LEAD, "init")
         self.ok(LEAD, "post", "first")
-        self.assertIn("already open (1 posts)", self.ok(LEAD, "init"))
+        again = self.ok(LEAD, "init")
+        self.assertIn("already open (1 posts)", again)
+        self.assertIn('  The team shares a board. Run "%s rules" first and follow it.' % self.tool, again)
         self.refused("only the lead opens a board", REV, "init")
         self.assertEqual(os.stat(self.home + "/t1").st_mode & 0o077, 0)
 
@@ -183,6 +185,11 @@ class Board(Wall):
 
     def test_an_invitation_does_not_keep_a_launcher_waiting(self):
         open(self.d + "/hang", "w").close()
+        with open(self.tool, encoding="utf-8") as f:
+            src = f.read()
+        self.assertEqual(src.count("\nINVITE_LIMIT = 25"), 1)
+        with open(self.tool, "w", encoding="utf-8") as f:
+            f.write(src.replace("\nINVITE_LIMIT = 25", "\nINVITE_LIMIT = 3"))
         start = time.time()
         self.refused("no answer about the team within 3 seconds", LEAD, "invite")
         self.assertLess(time.time() - start, 15)
@@ -199,6 +206,29 @@ class Board(Wall):
         self.assertFalse(wall.make_board("t1"))  # so only the faster one opens the panel
         self.assertIn("  | already here", self.ok(LEAD, "log"))
         self.assertLessEqual(set(os.listdir(self.home + "/t1")), {"board.db", "board.db-wal", "board.db-shm"})
+
+    def test_it_says_which_version_it_is(self):
+        self.assertRegex(self.ok(None, "--version"), r"^agent-wall \d+\.\d+\.\d+\n$")
+
+    def test_a_process_list_that_cannot_be_read_is_named(self):
+        open(self.d + "/no-ps", "w").close()
+        self.refused("cannot list the processes of this machine", LEAD, "init")
+
+    def test_leads_with_the_same_address_in_two_sessions_of_herdr_have_two_boards(self):
+        # Each HC_SESSION counts its terminals from t1.
+        def in_session(session, *args):
+            env = dict(self.environment(LEAD), HC_SESSION=session)
+            return subprocess.run([sys.executable, self.tool, *args], capture_output=True, text=True, env=env, timeout=30).stdout
+        self.ok(LEAD, "init")
+        self.ok(LEAD, "post", "from the usual one")
+        self.assertIn("board t1 is open", in_session("work", "init"))
+        in_session("work", "post", "from work")
+        self.assertIn("board t1 is open", in_session("../work", "init"))
+        self.assertNotIn("from work", self.ok(LEAD, "log"))
+        self.assertNotIn("from the usual one", in_session("work", "log"))
+        for text in ("from work", "from the usual one"):
+            self.assertNotIn(text, in_session("../work", "log"))
+        self.assertEqual(sorted(os.listdir(self.home)), ["session-___work", "session-work", "t1"])
 
     def test_teams_do_not_mix(self):
         self.ok(LEAD, "init")
@@ -302,6 +332,8 @@ class Panel(Wall):
         self.assertEqual(first.stdout, second.stdout)
         self.assertEqual(self.asked(), [self.split()])
         self.assertIn("The panel opens beside you", first.stderr)
+        self.assertIn("[you]", first.stderr)
+        self.assertIn("[blocked]", first.stderr)
         self.assertIn("inbox. Keep the task list of the panel current\n", second.stderr)
         self.assertNotIn("panel", helpers.stderr)
 
@@ -637,6 +669,18 @@ class Reading(Wall):
         self.assertEqual(re.findall(r"^  \| (.*)", self.ok("t7", "inbox"), re.M), ["still open?"])
         self.assertIn("Nothing new for you", self.ok("t7", "inbox"))
 
+    def test_what_the_one_before_had_not_read_comes_in_full_on_every_page(self):
+        for i in range(5):
+            self.ok(LEAD, "post", "--to", "rev", "%d " % i + "x" * 3900)
+        again = dict(TERMS[1], address="t7")
+        TERMS.append(again)
+        self.addCleanup(TERMS.remove, again)
+        self.herdr_lists([t for t in TERMS if t["address"] != REV])
+        first = self.ok("t7", "inbox")
+        self.assertIn("1 more for you: run inbox again.", first)
+        self.assertEqual(re.findall(r"^  \| (\d) x", first + self.ok("t7", "inbox"), re.M), ["0", "1", "2", "3", "4"])
+        self.assertIn("to rev | thread 1", first)
+
     def test_a_namesake_that_is_still_there_keeps_its_posts(self):
         self.herdr_lists([dict(FAR, name="t1-rev"), *(t for t in TERMS if t["address"] != REV)])
         self.ok(LEAD, "post", "--to", "rev", "for the one on the farm")
@@ -664,6 +708,13 @@ class Reading(Wall):
         self.assertIn("  | hello", self.ok(LEAD, "inbox"))
         self.assertRegex(self.ok(LEAD, "who"), r"lead +t1 +claude-code +working +0 unread")
 
+    def test_a_post_of_another_day_shows_its_date(self):
+        self.ok(LEAD, "post", "of today")
+        self.sql("INSERT INTO posts(thread, author, kind, body, ts) VALUES(2, 't1', 'note', 'of 22 December 2026', 1797940800)")
+        old, new = [next(l for l in self.ok(LEAD, "log").splitlines() if l.startswith(n)) for n in ("#2 ", "#1 ")]
+        self.assertRegex(old, r" \| 2[123] Dec \d\d:\d\d:\d\d$")
+        self.assertRegex(new, r" \| \d\d:\d\d:\d\d$")
+
     def test_a_long_log_says_how_to_go_on(self):
         for i in range(5):
             self.ok(REV, "post", "%d " % i + "x" * 3900)
@@ -671,6 +722,13 @@ class Reading(Wall):
         since = re.search(r"(\d+) more: log --since (\d+)", out)
         rest = self.ok(LEAD, "log", "--since", since[2])
         self.assertEqual(re.findall(r"^#(\d+)", out + rest, re.M), ["1", "2", "3", "4", "5"])
+
+    def test_a_long_log_of_another_board_names_it_to_go_on(self):
+        for i in range(4):
+            self.ok(LEAD, "post", "%d " % i + "x" * 3990)
+        self.assertRegex(self.ok(None, "log", "-b", "t1"), r"\d more: log -b t1 --since \d")
+        self.sql("UPDATE posts SET thread=1")
+        self.assertRegex(self.ok(None, "read", "1", "-b", "t1"), r"\d more: read 1 -b t1 --since \d")
 
     def test_a_post_waits_for_another_that_is_being_written(self):
         db = sqlite3.connect(self.home + "/t1/board.db", isolation_level=None)
@@ -714,6 +772,8 @@ class Tasks(Wall):
     def test_the_lead_ticks_off_its_own_work_and_nobody_elses(self):
         self.ok(LEAD, "task", "add", "Plan | write the plan")
         self.assertIn("task 1 is done", self.ok(LEAD, "task", "done", "1", "see PLAN.md"))
+        self.assertRegex(self.ok(LEAD, "who"), r"lead +t1 +claude-code +working +0 unread")
+        self.assertIn("Nothing new for you.", self.ok(LEAD, "inbox"))
         self.assertIn("#1 done by lead, 0 min: Plan | write the plan", self.ok(LEAD, "task", "list"))
         self.ok(LEAD, "task", "add", "--for", "rev", "Review it")
         self.refused("claim lost: task 3 is open now", LEAD, "task", "done", "3", "not mine")
@@ -721,6 +781,26 @@ class Tasks(Wall):
         self.refused("claim lost: task 3 is claimed by rev now", LEAD, "task", "done", "3", "not mine")
         self.ok(LEAD, "task", "add", "free")
         self.refused("claim lost: task 5 is open now", REV, "task", "done", "5", "never claimed")
+
+    def test_a_result_is_kept_when_the_lead_has_ended(self):
+        self.ok(LEAD, "task", "add", "x")
+        self.ok(REV, "task", "claim")
+        self.herdr_lists([t for t in TERMS if t["address"] != LEAD])
+        out = self.ok(REV, "task", "done", "1", "the result")
+        self.assertIn("task 1 is done", out)
+        self.assertIn("NOT woken: its terminal has ended", out)
+        self.assertIn("  | done: the result", self.ok(None, "log", "-b", "t1"))
+
+    def test_work_that_waits_for_a_person_is_not_handed_out(self):
+        for text in ("[you] Pick a name", "Site | [you] Pick a title", "Site | [blocked] [You] Pay for it", "Site | [blocked] Test it"):
+            self.assertIn("task claim does not hand it out", self.ok(LEAD, "task", "add", text))
+        self.refused("there is no task for you to claim", REV, "task", "claim")
+        self.refused("task 2 waits for the user", REV, "task", "claim", "2")
+        self.refused("task 3 waits for the user", REV, "task", "claim", "3")
+        self.assertIn("task 4 is yours", self.ok(REV, "task", "claim", "4"))  # the lead can still say: take that one now
+        self.assertNotIn("does not hand it out", self.ok(LEAD, "task", "add", "Site | Ask [you] nothing"))
+        self.assertIn("task 6 is yours", self.ok(RES, "task", "claim"))
+        self.assertIn("task 1 is done", self.ok(LEAD, "task", "done", "1", "the user chose Ada"))
 
     def test_only_the_lead_adds_and_judges(self):
         self.refused("only the lead adds tasks", REV, "task", "add", "my idea")
@@ -857,6 +937,13 @@ class Tasks(Wall):
         self.ok(LEAD, "task", "add", "x")
         self.refused("#1 is a task: use task cancel 1", LEAD, "retract", "1")
         self.assertIn("  | x\n", self.ok(REV, "task", "claim"))
+
+    def test_a_result_cannot_be_retracted(self):
+        self.ok(LEAD, "task", "add", "x")
+        self.ok(REV, "task", "claim")
+        self.ok(REV, "task", "done", "1", "the result")
+        self.refused("#3 is part of task 1", REV, "retract", "3")
+        self.assertIn("  | done: the result", self.ok(LEAD, "inbox"))
 
 
 class LoopGuard(Wall):
@@ -1012,6 +1099,14 @@ class OtherMachine(Wall):
         self.assertIn("posted #2", self.raw(argv=["post", "-"], text="-")["out"])
         self.assertNotIn("only on the lead's machine", self.ok(LEAD, "log"))
 
+    def test_a_relay_writes_answers_only_under_the_name_of_a_request(self):
+        outside = self.d + "/escaped"
+        r = self.call(None, "relay", "t1", "0", "5", stdin=json.dumps([{"id": outside}, {"id": "../../x"}, {"id": 7}, {"id": "a" * 32}]))
+        self.assertEqual((r.returncode, r.stdout), (0, "[]\n"), r.stderr)
+        self.assertFalse(os.path.exists(outside + ".json"))
+        self.assertEqual(os.listdir(self.home + "/relay/t1/answers"), ["a" * 32 + ".json"])
+        self.assertEqual(sorted(os.listdir(self.home + "/relay")), ["t1"])
+
     def test_a_file_that_is_no_request_does_not_stop_the_bridge(self):
         self.connected()
         for name, content in (("a" * 32, "7"), ("b" * 32, "{"), ("notes", '{"argv": ["log"]}'), ("c" * 32, '{"x": 1}')):
@@ -1023,9 +1118,9 @@ class OtherMachine(Wall):
         self.assertTrue(os.path.exists(self.farm + "/.agent-wall/relay/t1/requests/notes.json"))
         with open(self.farm + "/exec.log") as f:
             calls = f.read().splitlines()
-        self.assertRegex(calls[0], r"^-i --on farm umask 077 ")
+        self.assertRegex(calls[0], r"^-i --on farm sh -c umask 077 ")
         for call in calls[1:]:
-            self.assertRegex(call, r"^-i --on farm --timeout 31 ~/\.agent-wall/bin/agent-wall relay t1 [01] (40|3\d)$")
+            self.assertRegex(call, r"^-i --on farm --timeout 31 sh -c ~/\.agent-wall/bin/agent-wall relay t1 [01] (40|3\d)$")
 
     def test_the_bridge_takes_only_as_many_commands_as_it_has_room_for(self):
         folder = self.farm + "/.agent-wall/relay/t1/requests"
@@ -1114,6 +1209,25 @@ class OtherMachine(Wall):
         self.herdr_lists([*TERMS, BRIDGE], farm="connecting")
         self.assertNotIn("far", self.ok(LEAD, "who"))
         self.refused("nobody on the team is called far", LEAD, "post", "--to", "far", "x")
+
+    def test_a_helper_left_out_of_a_listing_keeps_its_task_until_herdr_says_it_is_gone(self):
+        # hc leaves out the terminals of a machine that answers slowly, while that machine still counts as connected.
+        self.connected()
+        self.ok(LEAD, "task", "add", "x")
+        self.far("task", "claim")
+        self.herdr_lists([*TERMS, BRIDGE])
+        for answer in ("still-there", "slow-machine"):
+            with open(self.d + "/" + answer, "w") as f:
+                f.write("farm/t39\n")
+            self.assertIn("#1 claimed by far", self.ok(LEAD, "task", "list"))
+            self.refused("task 1 is claimed by far", REV, "task", "claim", "1")
+            os.unlink(self.d + "/" + answer)
+        self.assertIn("Task 1 can be claimed again: far has ended.", self.ok(LEAD, "task", "list"))
+
+    def test_a_name_that_is_the_address_of_another_helper_means_that_one(self):
+        self.herdr_lists([dict(t, name="t1-t3") if t["address"] == REV else t for t in TERMS])
+        self.ok(LEAD, "post", "--to", "t3", "x")
+        self.assertEqual(self.woken(), ["t3"])
 
     def test_the_same_name_on_two_machines_means_the_one_here(self):
         self.herdr_lists([dict(FAR, name="t1-rev"), *TERMS])

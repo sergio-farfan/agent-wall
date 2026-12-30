@@ -4,9 +4,9 @@
 #  File         : agent-wall
 #  Description  : A shared board for one lead agent and the helpers it starts in Herdr or Rex
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-#  Version      : 0.7.0
+#  Version      : 0.7.1
 #  Created      : 2026-12-27
-#  Updated      : 2026-12-29
+#  Updated      : 2026-12-30
 #  License      : MIT (see LICENSE)
 #  Repository   : https://github.com/sergio-farfan/agent-wall
 #  Runtime      : Python >= 3.9, standard library only
@@ -42,8 +42,9 @@
   agent-wall bridge MACHINE...         the lead, in Herdr: let helpers on these machines use the board. Runs until it is
                                        stopped: hc run --bg --name <lead>-bridge -- agent-wall bridge MACHINE
 
-read, threads, log, who, task list and serve also work from any terminal with -b BOARD.
-Wherever TEXT stands, - reads standard input and --file PATH reads a file.
+read, threads, log, who, task list and serve also work from any terminal with -b BOARD. A task that starts with [you] or
+[blocked], also after "Group | ", waits for the user or is stuck: task claim does not hand it out.
+Wherever TEXT stands, - reads standard input and --file PATH reads a file. --version prints the version.
 Exit: 0 done, 1 refused or failed, 2 usage.
 """
 import os
@@ -78,6 +79,7 @@ USER_HOME = pwd.getpwuid(os.getuid()).pw_dir
 REX = USER_HOME + "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
 os.environ["PATH"] = USER_HOME + "/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + REX  # rex-team calls rex
 
+VERSION = "0.7.1"
 HC = "hc"
 PS = "/bin/ps"
 MSG = USER_HOME + "/.claude/skills/herdr-team/herdr-msg"
@@ -86,7 +88,10 @@ MUX = USER_HOME + "/.local/share/agent-mux/agent-mux"
 APP = "herdr-app"
 PANEL_MOD = USER_HOME + "/.config/herdr-app/mods/agent-wall/main.js"
 PROFILE = USER_HOME + "/.claude/skills/herdr-team/profile.md"
-HOME = os.environ.get("AGENT_WALL_HOME") or os.path.expanduser("~/.agent-wall")
+BASE = os.environ.get("AGENT_WALL_HOME") or os.path.expanduser("~/.agent-wall")
+# Every session of Herdr (HC_SESSION) counts its terminals from t1, so the boards of another one need a folder of their own.
+SESSION = os.environ.get("HC_SESSION") or os.path.basename(os.environ.get("HC_TERMINAL_SOCKET", "")).rsplit(".", 1)[0]
+HOME = BASE if SESSION in ("", "default") else os.path.join(BASE, "session-" + re.sub("[^A-Za-z0-9_-]", "_", SESSION))
 ME = os.path.abspath(__file__)
 REMOTE_ME = "~/.agent-wall/bin/agent-wall"  # where the bridge puts this file on another machine
 RELAY_WAIT = 20  # how long one call to another machine waits for something to do
@@ -149,7 +154,7 @@ No thanks, no agreement, no repeated status.
   W post --thread N --kind answer "text"    to whoever started the thread
   W who                                     names on the team
 For text with quotes, backticks or $ signs, write a file and use --file PATH. In a sandbox (Codex), run W as one plain
-command, without a pipe or a redirection, and put the file in your own results folder.
+command, without a pipe or a redirection, and put the file in a temporary folder that you may write to.
 Give the evidence (file:line, command, URL). Put long material in a file and post its path. If you are not on the lead's
 machine, name your machine too: the others cannot open the file directly.
 
@@ -192,8 +197,10 @@ def listing():
 
 def ancestors():
     """This process and those above it, nearest first: pids, and the names of their programs."""
-    table = {}
-    for line in run([PS, "-axo", "pid=,ppid=,comm="]).stdout.splitlines():
+    table, r = {}, run([PS, "-axo", "pid=,ppid=,comm="])
+    if r.returncode:
+        die("cannot list the processes of this machine, so the caller is unknown: " + (r.stderr.strip() or PS + " failed"))
+    for line in r.stdout.splitlines():
         pid, ppid, name = (line.split(None, 2) + [""])[:3]
         table[int(pid)] = int(ppid), os.path.basename(name)
     pids, pid = [], os.getpid()  # itself first: Herdr can start this program as a terminal's main process
@@ -297,7 +304,8 @@ def team(terms, lead):
     # Names are unique on one machine only: the helper on this machine keeps the name, the other goes by its address.
     for addr in sorted((a for a in terms if lead in lineage(terms, a)), key=lambda a: "/" in a):
         name = short_name(terms[addr], lead)
-        found[addr] = addr if name in found.values() else name
+        # Nor may a helper called t1-t3 be reached as t3, which is the address of another terminal.
+        found[addr] = addr if name in found.values() or name in terms else name
     return found
 
 
@@ -328,7 +336,7 @@ class Seat:
     """The caller's place on a board. The bridge names the helper it speaks for; everyone else is found out."""
 
     def __init__(self, me=None, board=None):
-        self.listed_at = time.time()
+        self.listed_at, self.asked = time.time(), {}
         self.rex = not me and in_rex()
         if self.rex:
             self.away = set()
@@ -352,7 +360,19 @@ class Seat:
         """True when that terminal is gone. One that started after the listing, or whose machine cannot be reached now,
         is not in the list either."""
         return (addr is not None and addr not in self.terms and since < self.listed_at
-                and addr.split("/")[0] not in self.away)
+                and addr.split("/")[0] not in self.away and ("/" not in addr or self.confirmed(addr)))
+
+    def confirmed(self, addr):
+        """hc leaves the terminals of a machine that answers slowly out of its list, while that machine still counts as
+        connected. So a missing one there is asked for by name, and without a clear answer it is not gone."""
+        if addr not in self.asked:
+            try:
+                r = run([HC, "get", addr, "--json"], timeout=10)
+                d = json.loads(r.stdout or r.stderr)  # hc writes an error to standard error, as JSON too
+                self.asked[addr] = d.get("state") == "finished" or (d.get("error") or {}).get("kind") == "not_found"
+            except (ValueError, AttributeError):
+                self.asked[addr] = False
+        return self.asked[addr]
 
     def open(self):
         if not self.board:
@@ -447,11 +467,11 @@ def cmd_init(args):
     may_open(seat)
     if seat.board:
         n = connect(seat.me).execute("SELECT count(*) FROM posts").fetchone()[0]
-        print("board %s is already open (%d posts)" % (seat.me, n))
-        return
-    made = make_board(seat.me)
-    print("board %s is open. In every helper's task, say:\n"
-          "  The team shares a board. Run \"%s rules\" first and follow it." % (seat.me, ME))
+        made, state = False, "already open (%d posts)" % n
+    else:
+        made, state = make_board(seat.me), "open"
+    print("board %s is %s. In every helper's task, say:\n"
+          "  The team shares a board. Run \"%s rules\" first and follow it." % (seat.me, state, ME))
     if made:
         panel_of_new_board(seat)
 
@@ -508,7 +528,7 @@ def open_panel(board):
 
 
 PANEL_HELP = ('The panel is open beside you. Its task list is yours to keep current: %s task add "Group | text", with [you] before the '
-              'text for what waits for the user, and task done N "result". %s panel --close removes it.')
+              'text for what waits for the user, [blocked] for what is stuck, and task done N "result". %s panel --close removes it.')
 
 
 def panel_of_new_board(seat):
@@ -587,6 +607,8 @@ def recipients(args, body, root_author, seat):
 
 
 def wake(seat, addr):
+    if addr not in seat.terms:
+        return "its terminal has ended, or its machine cannot be reached"
     # Fixed text only: a woken agent must never read a post as if its operator or parent had typed it.
     text = "agent-wall: there are new posts for you on board %s. Read them with: %s inbox" % (
         seat.board, REMOTE_ME if "/" in addr else ME)
@@ -649,7 +671,7 @@ def deliver(seat, due, now):
     """Wake the agents in due and say what happened: a stored post alone does not reach an idle agent."""
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         for addr, problem in zip(due, pool.map(lambda a: wake(seat, a), due)):
-            who = "%s (%s)" % (seat.team[addr], addr)
+            who = "%s (%s)" % (seat.team.get(addr, addr), addr)
             if problem:
                 seat.db.execute("UPDATE agents SET woken_at=NULL WHERE term=? AND woken_at<=?", (addr, now))
                 print("  stored for %s, but NOT woken: %s" % (who, problem))
@@ -743,7 +765,7 @@ def show(db, post, who):
     to = [who.get(t, t) for t, in db.execute("SELECT term FROM recipients WHERE seq=? ORDER BY term", (seq,))]
     head = "#%d %s | from %s (%s)%s | thread %d | %s" % (
         seq, kind, who.get(author, author), author, " to " + ", ".join(to) if to else "", thread,
-        time.strftime("%H:%M:%S", time.localtime(ts)))
+        time.strftime("%H:%M:%S" if time.localtime(ts)[:3] == time.localtime()[:3] else "%d %b %H:%M:%S", time.localtime(ts)))
     # Every body line is marked, so a post cannot fake the heading of another post.
     return head + "\n" + "\n".join("  | " + l for l in ("[retracted]" if retracted else body).split("\n"))
 
@@ -765,16 +787,25 @@ def cmd_inbox(args):
         mark_read(seat, covered)
 
 
+def take_over(seat):
+    """Started again under the same name: what the one before had not read is for this one now."""
+    before = [(old, read) for old, read in seat.db.execute("SELECT term, read_seq FROM agents WHERE name=? AND term<>?",
+                                                           (seat.team[seat.me], seat.me)).fetchall() if seat.ended(old, 0)]
+    if before:
+        seat.db.execute("BEGIN IMMEDIATE")
+        for old, read in before:
+            seat.db.execute("UPDATE OR IGNORE recipients SET term=? WHERE term=? AND seq>?", (seat.me, old, read))
+        seat.db.execute("COMMIT")
+
+
 def show_inbox(seat):
     db, me = seat.db, seat.me
+    start = db.execute("SELECT read_seq FROM agents WHERE term=?", (me,)).fetchone()[0]
+    if not start:
+        take_over(seat)
     # One snapshot: a post that arrived between these reads would pass as not addressed to this agent.
     db.execute("BEGIN")
-    start = db.execute("SELECT read_seq FROM agents WHERE term=?", (me,)).fetchone()[0]
     mine = {s for s, in db.execute("SELECT seq FROM recipients WHERE term=? AND seq>?", (me, start))}
-    if not start:  # started again under the same name: what the one before had not read is for this one now
-        for old, read in db.execute("SELECT term, read_seq FROM agents WHERE name=? AND term<>?", (seat.team[me], me)):
-            if seat.ended(old, 0):
-                mine |= {s for s, in db.execute("SELECT seq FROM recipients WHERE term=? AND seq>?", (old, read))}
     posts = db.execute(COLUMNS + "WHERE seq>? ORDER BY seq", (start,)).fetchall()
     db.execute("COMMIT")
     who, full, brief, size, covered = names(db), [], [], 0, start
@@ -831,18 +862,22 @@ def print_posts(db, board, posts, more):
         print(text + "\n")
 
 
+def elsewhere(args):
+    return " -b " + args.board if args.board else ""
+
+
 def cmd_read(args):
     db, board = reader(args)
     row = db.execute("SELECT thread FROM posts WHERE seq=?", (args.post,)).fetchone()
     if not row:
         die("there is no post #%d" % args.post)
     print_posts(db, board, db.execute(COLUMNS + "WHERE thread=? AND seq>? ORDER BY seq", (row[0], args.since)).fetchall(),
-                "read %d" % row[0])
+                "read %d%s" % (row[0], elsewhere(args)))
 
 
 def cmd_log(args):
     db, board = reader(args)
-    print_posts(db, board, db.execute(COLUMNS + "WHERE seq>? ORDER BY seq", (args.since,)).fetchall(), "log")
+    print_posts(db, board, db.execute(COLUMNS + "WHERE seq>? ORDER BY seq", (args.since,)).fetchall(), "log" + elsewhere(args))
 
 
 def cmd_threads(args):
@@ -880,8 +915,11 @@ def free_claims(seat):
     of a team member does it."""
     db, watched = seat.db, "SELECT id, state, assignee, holder, expires, updated FROM tasks" \
                            " WHERE state='claimed' OR (state='open' AND assignee IS NOT NULL)"
-    if not db.execute(watched).fetchone():
+    rows = db.execute(watched).fetchall()
+    if not rows:
         return
+    for _, _, assignee, holder, _, updated in rows:  # another machine is asked before the lock is held, not while
+        seat.ended(assignee, updated), seat.ended(holder, updated)
     db.execute("BEGIN IMMEDIATE")
     now, freed = time.time(), []
     db.execute("UPDATE tasks SET expires=? WHERE holder=? AND state='claimed'", (now + LEASE, seat.me))
@@ -904,6 +942,12 @@ def free_claims(seat):
     for text, due in freed:
         print(text)
         deliver(seat, due, now)
+
+
+def marks(body):
+    """The marks at the start of a task, after its group, as the panel reads them: what waits for the user, what is stuck."""
+    found = re.match(r"(?:[^|\n]{1,60}\s\|\s)?\s*((?:\[(?:you|blocked)\]\s*)*)", body, re.I)
+    return found.group(1).lower() if found else ""
 
 
 def cmd_task_list(args):
@@ -938,7 +982,8 @@ def cmd_task_add(args):
     seat.db.execute("COMMIT")
     print("added task #%d" % seq)
     deliver(seat, due, now)
-    for note in notes or ([] if due else ["  nobody was woken: tell a helper to run task claim"]):
+    for note in notes or ([] if due else ["  it is marked: task claim does not hand it out" if marks(body) else
+                                          "  nobody was woken: tell a helper to run task claim"]):
         print(note)
 
 
@@ -952,9 +997,11 @@ def cmd_task_claim(args):
         die("you still have task %d: finish it with task done, or give it back with task release" % held)
     if args.task is None:
         # Not one this agent gave back: it would claim and release the same task in turns.
-        row = db.execute("SELECT id FROM tasks t WHERE state='open' AND (assignee=? OR assignee IS NULL AND NOT EXISTS("
-                         "SELECT 1 FROM posts WHERE thread=t.id AND author=? AND kind='task' AND body LIKE 'released: %'))"
-                         " ORDER BY assignee IS NULL, id LIMIT 1", (me, me)).fetchone()
+        # Nor one that waits for the user: a decision the lead left to a person is not work.
+        row = next((r for r in db.execute(
+            "SELECT t.id, p.body FROM tasks t JOIN posts p ON p.seq=t.id WHERE state='open' AND (assignee=? OR assignee IS NULL"
+            " AND NOT EXISTS(SELECT 1 FROM posts WHERE thread=t.id AND author=? AND kind='task' AND body LIKE 'released: %'))"
+            " ORDER BY assignee IS NULL, t.id", (me, me)).fetchall() if not marks(r[1])), None)
         if not row:
             die("there is no task for you to claim")
         task = row[0]
@@ -965,6 +1012,8 @@ def cmd_task_claim(args):
             die("task %d is %s" % (task, state + (" by " + names(db).get(holder, holder) if holder else "")))
         if assignee not in (None, me):
             die("task %d is for %s" % (task, names(db).get(assignee, assignee)))
+        if "[you]" in marks(db.execute("SELECT body FROM posts WHERE seq=?", (task,)).fetchone()[0]):
+            die("task %d waits for the user: tell the lead what you need from it" % task)
     db.execute("UPDATE tasks SET state='claimed', holder=?, expires=?, updated=? WHERE id=?", (me, now + LEASE, now, task))
     add_post(seat, me, "task", "claimed", [], now, task)
     # It has seen why it was woken: a rejection minutes later must wake it again.
@@ -1008,7 +1057,7 @@ def cmd_task_change(args):
         assignee = None
     db.execute("UPDATE tasks SET state=?, assignee=?, holder=?, expires=NULL, updated=? WHERE id=?",
                (after, assignee, None if after == "open" else holder, now, task))
-    to = [lead] if me != lead else [holder] if holder in seat.team and action != "accept" else []
+    to = [lead] if me != lead else [holder] if holder in seat.team and holder != me and action != "accept" else []
     word = {"done": "done", "accept": "accepted", "reject": "rejected", "release": "released", "cancel": "cancelled"}[action]
     _, due, notes = add_post(seat, me, "task", word + (": " + text if text else ""), to, now, task)
     db.execute("COMMIT")
@@ -1130,7 +1179,7 @@ def relay_folder(lead):
     if not re.fullmatch(r"t[0-9a-z]{1,20}", lead):
         die("%s is not a terminal" % lead)
     os.umask(0o077)
-    path = os.path.join(HOME, "relay", lead)
+    path = os.path.join(BASE, "relay", lead)
     for name in ("requests", "answers"):
         os.makedirs(os.path.join(path, name), exist_ok=True)
     return path
@@ -1191,7 +1240,8 @@ def cmd_relay(args):
     """On the other machine, started by the bridge: leave the answers, then wait a while for commands."""
     folder = relay_folder(args.lead)
     for answer in json.load(sys.stdin):
-        put(os.path.join(folder, "answers"), answer["id"], answer)
+        if isinstance(answer, dict) and re.fullmatch("[0-9a-f]{32}", str(answer.get("id"))):  # it becomes a file name
+            put(os.path.join(folder, "answers"), answer["id"], answer)
     inbox, found, until = os.path.join(folder, "requests"), [], time.time() + args.seconds
     for old in os.listdir(os.path.join(folder, "answers")):
         if not fresh(os.path.join(folder, "answers", old), 600):  # nobody waited for it
@@ -1267,13 +1317,13 @@ def carry(machine, board):
     while True:
         problem = None
         if not connected:
-            r = run([HC, "exec", "-i", "--on", machine, install], stdin=source)
+            r = run([HC, "exec", "-i", "--on", machine, "sh", "-c", install], stdin=source)
             problem = r.returncode and (r.stderr.strip() or "exit %d" % r.returncode)
         if not problem:
             # Short calls while a command is still running, to bring its answer soon; the first one does not wait at all,
             # so that the lead soon hears whether it worked.
             seconds = 0 if not connected else 1 if running else RELAY_WAIT
-            r = run([HC, "exec", "-i", "--on", machine, "--timeout", str(RELAY_WAIT + 30),
+            r = run([HC, "exec", "-i", "--on", machine, "--timeout", str(RELAY_WAIT + 30), "sh", "-c",
                      "%s relay %s %d %d" % (REMOTE_ME, board, seconds, max(0, RELAY_LIMIT - len(running)))],
                     timeout=RELAY_WAIT + 60, stdin=json.dumps(answers))
             try:
@@ -1322,13 +1372,15 @@ def cmd_bridge(args):
 
 def cmd_retract(args):
     seat = seat_of(args).open()
-    row = seat.db.execute("SELECT author FROM posts WHERE seq=?", (args.post,)).fetchone()
+    row = seat.db.execute("SELECT author, kind, thread FROM posts WHERE seq=?", (args.post,)).fetchone()
     if not row:
         die("there is no post #%d" % args.post)
     if seat.me not in (row[0], seat.board):
         die("#%d is not yours: only its author or the lead can retract it" % args.post)
     if seat.db.execute("SELECT 1 FROM tasks WHERE id=?", (args.post,)).fetchone():
         die("#%d is a task: use task cancel %d" % (args.post, args.post))
+    if row[1] == "task":
+        die("#%d is part of task %d: what happened to a task stays readable" % (args.post, row[2]))
     seat.db.execute("UPDATE posts SET retracted=1 WHERE seq=?", (args.post,))
     print("retracted #%d" % args.post)
 
@@ -1342,6 +1394,7 @@ def parser():
     p = argparse.ArgumentParser(prog="agent-wall", usage=__doc__, add_help=False)
     p.set_defaults(fn=None, seat=None)
     p.add_argument("-h", "--help", action="store_true")
+    p.add_argument("--version", action="version", version="agent-wall " + VERSION)
     sub = p.add_subparsers(dest="cmd")
 
     def command(name, fn, board=False):
