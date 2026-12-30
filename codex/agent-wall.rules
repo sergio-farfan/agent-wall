@@ -5,12 +5,14 @@
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
 #  Created      : 2026-12-28
 #  Updated      : 2026-12-28
-#  License      : MIT, Copyright (c) 2026 Sergio Farfan <sergio.farfan@gmail.com>
+#  License      : MIT (see LICENSE)
+#  Repository   : https://github.com/sergio-farfan/agent-wall
 #  Runtime      : Codex execpolicy (prefix_rule)
 # ==============================================================================
 # The sandbox blocks hc, ps and the board file. agent-wall works out who calls from the process tree, refuses a Codex that
 # runs in another agent's terminal, and takes files from a Codex helper only from a temporary folder. The commands that open
 # a board, serve the web page or speak for other machines are not listed. Needs agent-wall 0.5.0 or later.
+# Replace /Users/YOU with your home folder (README.md, "Codex helpers", has the command).
 # The full path only, never a "~/" form: Codex takes the quotes off '~/x' before it compares, the shell does not expand it,
 # and the command that runs is a folder named "~" in the current directory, which a sandboxed session can fill.
 # Remove this file to undo.

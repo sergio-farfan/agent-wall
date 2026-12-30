@@ -7,6 +7,8 @@
 #  Version      : 0.7.0
 #  Created      : 2026-12-27
 #  Updated      : 2026-12-29
+#  License      : MIT (see LICENSE)
+#  Repository   : https://github.com/sergio-farfan/agent-wall
 #  Runtime      : Python >= 3.9, standard library only
 # ==============================================================================
 # Run: python3 -m unittest discover -s tests   (from the repository root)

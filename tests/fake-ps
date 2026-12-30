@@ -7,6 +7,8 @@
 #  Version      : 0.5.0
 #  Created      : 2026-12-28
 #  Updated      : 2026-12-28
+#  License      : MIT (see LICENSE)
+#  Repository   : https://github.com/sergio-farfan/agent-wall
 #  Runtime      : sh, awk
 # ==============================================================================
 codex=$(cat "$FAKE_HC/codex-pid" 2>/dev/null || echo none)

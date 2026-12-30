@@ -1,6 +1,7 @@
 // Runs the width and the clean-up of herdr-mod/agent-wall/main.js without Herdr: its imports are replaced by stand-ins that
 // record what the mod asks the window to do. Prints one JSON line per case. Run by tests/test_agent_wall.py.
-// Author: Sergio Farfan. Version 0.1.0, 2026-12-29.
+// Author: Sergio Farfan <sergio.farfan@gmail.com>. Version 0.1.0, 2026-12-29.
+// License: MIT (see LICENSE). https://github.com/sergio-farfan/agent-wall
 import { readFileSync } from "node:fs";
 
 const source = readFileSync(process.argv[2], "utf8")

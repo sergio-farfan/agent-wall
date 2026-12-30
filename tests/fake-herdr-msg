@@ -6,6 +6,8 @@
 #  Version      : 0.1.0
 #  Created      : 2026-12-27
 #  Updated      : 2026-12-27
+#  License      : MIT (see LICENSE)
+#  Repository   : https://github.com/sergio-farfan/agent-wall
 #  Runtime      : Python >= 3.9, standard library only
 # ==============================================================================
 import json, os, sys, time

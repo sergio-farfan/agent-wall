@@ -1,7 +1,8 @@
 // Agent wall panel: tasks, helpers and posts of one agent-wall board, live and read-only (props: { board, title?, db? }).
-// Author: Sergio Farfan. Version 1.1.0, 2026-12-29. Look taken from the mcp-checklist mod.
+// Author: Sergio Farfan <sergio.farfan@gmail.com>. Version 1.1.0, 2026-12-29.
+// License: MIT (see LICENSE). https://github.com/sergio-farfan/agent-wall
 // "agent-wall panel" opens it with { beside, width, opened } too: the lead's pane, the width it gets once, and when.
-// A task text may start with "Group | " and with the tags [you] (waits for the operator) and [blocked].
+// A task text may start with "Group | " and with the tags [you] (waits for the person) and [blocked].
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, theme, exec, hc, home, window, run, panes, settings, shared, setShared, checking } from "herdr";
