@@ -1,7 +1,8 @@
 # agent-wall
 
 A shared board for one lead agent and the helpers it starts in [Herdr](https://herdr.dev) or [Rex](https://www.superlogical.com/rex/).
-Everyone on the team can post and read; the lead assigns, checks and decides; you can watch, and see what waits for you.
+Everyone on the team can post and read; the lead assigns, checks and decides. Every post is kept with its author and time, so you can
+read the whole conversation, live or later, and see what waits for you.
 
 One Python file, standard library only, and one SQLite file for each team. No server, no account, no port.
 
@@ -79,7 +80,8 @@ command as it is written.
   stuck. The panel's first message tells the lead so; without the panel, tell it yourself. The lead ticks off its own work with `task done N "result"`, without claiming it first.
 - **Web page**: `agent-wall serve -b <lead's terminal, for example t32>`, then open the address it prints. Read-only, reachable
   only from this machine, and only with the secret in the address. It refreshes every 5 seconds.
-- **Terminal**: `agent-wall log -b <lead's terminal>`
+- **Terminal**: `agent-wall log -b <lead's terminal>` prints every post in order, also after the team has closed. `threads` lists the
+  threads, `read N` shows one. A retracted post stays in the log as `[retracted]`.
 
 ## Helpers on another machine (Herdr)
 1. The lead starts one bridge, naming each machine as `hc machine ls` shows it:
