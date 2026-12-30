@@ -26,7 +26,7 @@
   agent-wall threads                   every thread, newest activity first
   agent-wall log [--since N]           every post in order
   agent-wall who                       the team, and how much each has not read
-  agent-wall retract N                 withdraw your own post (the lead: any post)
+  agent-wall retract N                 withdraw your own post (the lead: any post), not a step of a task
 
   agent-wall task list [--all]         open work, and who has it (--all: finished work too)
   agent-wall task claim [N]            take a task, or the oldest one you may take; shows its whole thread
@@ -91,7 +91,7 @@ PROFILE = USER_HOME + "/.claude/skills/herdr-team/profile.md"
 BASE = os.environ.get("AGENT_WALL_HOME") or os.path.expanduser("~/.agent-wall")
 # Every session of Herdr (HC_SESSION) counts its terminals from t1, so the boards of another one need a folder of their own.
 SESSION = os.environ.get("HC_SESSION") or os.path.basename(os.environ.get("HC_TERMINAL_SOCKET", "")).rsplit(".", 1)[0]
-HOME = BASE if SESSION in ("", "default") else os.path.join(BASE, "session-" + re.sub("[^A-Za-z0-9_-]", "_", SESSION))
+HOME = BASE if SESSION in ("", "default") else os.path.join(BASE, "session-" + re.sub("[^A-Za-z0-9-]", lambda c: "_%x_" % ord(c[0]), SESSION))
 ME = os.path.abspath(__file__)
 REMOTE_ME = "~/.agent-wall/bin/agent-wall"  # where the bridge puts this file on another machine
 RELAY_WAIT = 20  # how long one call to another machine waits for something to do
@@ -364,14 +364,18 @@ class Seat:
 
     def confirmed(self, addr):
         """hc leaves the terminals of a machine that answers slowly out of its list, while that machine still counts as
-        connected. So a missing one there is asked for by name, and without a clear answer it is not gone."""
+        connected. So a missing one there is asked for by name. Without a clear answer it is not gone, and its machine
+        counts as out of reach for the rest of this command: one that is slow is not asked for each of its terminals."""
         if addr not in self.asked:
             try:
                 r = run([HC, "get", addr, "--json"], timeout=10)
                 d = json.loads(r.stdout or r.stderr)  # hc writes an error to standard error, as JSON too
                 self.asked[addr] = d.get("state") == "finished" or (d.get("error") or {}).get("kind") == "not_found"
+                clear = "state" in d or self.asked[addr]
             except (ValueError, AttributeError):
-                self.asked[addr] = False
+                self.asked[addr] = clear = False
+            if not clear:
+                self.away = self.away | {addr.split("/")[0]}
         return self.asked[addr]
 
     def open(self):
@@ -382,9 +386,11 @@ class Seat:
         # Helpers are not listed while their machine cannot be reached. They stay on the team, unless they had ended before.
         for addr, name, ended in self.db.execute("SELECT term, name, ended FROM agents WHERE term LIKE '%/%'").fetchall():
             if addr.split("/")[0] not in self.away:
-                if ended != (addr not in self.terms):
-                    self.db.execute("UPDATE agents SET ended=? WHERE term=?", (addr not in self.terms, addr))
-            elif not ended:
+                gone = addr not in self.terms and bool(ended or self.ended(addr, 0))
+                if ended != gone:
+                    self.db.execute("UPDATE agents SET ended=? WHERE term=?", (gone, addr))
+                ended = gone or addr in self.terms  # listed: it is on the team already
+            if not ended:
                 self.team[addr] = name
         if not on_board(self.db, self.me):
             self.db.execute("INSERT INTO agents(term, name, joined) VALUES(?, ?, 1) ON CONFLICT(term) DO UPDATE"
@@ -929,7 +935,7 @@ def free_claims(seat):
         why = None
         if state == "claimed" and gone(holder):
             why = "%s has ended" % names(db).get(holder, holder)
-        elif state == "claimed" and not away and expires <= now and seat.terms.get(holder, {}).get("status") not in seat.busy:
+        elif state == "claimed" and not away and holder in seat.terms and expires <= now and seat.terms[holder].get("status") not in seat.busy:
             why = "%s has been idle for too long" % names(db).get(holder, holder)
         elif state == "open" and gone(assignee):
             why = "it was meant for %s, who has ended" % names(db).get(assignee, assignee)
@@ -946,7 +952,8 @@ def free_claims(seat):
 
 def marks(body):
     """The marks at the start of a task, after its group, as the panel reads them: what waits for the user, what is stuck."""
-    found = re.match(r"(?:[^|\n]{1,60}\s\|\s)?\s*((?:\[(?:you|blocked)\]\s*)*)", body, re.I)
+    tags = r"\s*((?:\[(?:you|blocked)\]\s*)+)"
+    found = re.match(tags, body, re.I) or re.match(r"[^|\n]{1,60}\s\|\s" + tags, body, re.I)
     return found.group(1).lower() if found else ""
 
 
@@ -997,11 +1004,12 @@ def cmd_task_claim(args):
         die("you still have task %d: finish it with task done, or give it back with task release" % held)
     if args.task is None:
         # Not one this agent gave back: it would claim and release the same task in turns.
-        # Nor one that waits for the user: a decision the lead left to a person is not work.
+        # Nor one that waits for the user: a decision the lead left to a person is not work. What the lead reserved for
+        # this agent, or sent back to it, is.
         row = next((r for r in db.execute(
-            "SELECT t.id, p.body FROM tasks t JOIN posts p ON p.seq=t.id WHERE state='open' AND (assignee=? OR assignee IS NULL"
+            "SELECT t.id, p.body, assignee FROM tasks t JOIN posts p ON p.seq=t.id WHERE state='open' AND (assignee=? OR assignee IS NULL"
             " AND NOT EXISTS(SELECT 1 FROM posts WHERE thread=t.id AND author=? AND kind='task' AND body LIKE 'released: %'))"
-            " ORDER BY assignee IS NULL, t.id", (me, me)).fetchall() if not marks(r[1])), None)
+            " ORDER BY assignee IS NULL, t.id", (me, me)).fetchall() if r[2] or not marks(r[1])), None)
         if not row:
             die("there is no task for you to claim")
         task = row[0]
@@ -1240,8 +1248,9 @@ def cmd_relay(args):
     """On the other machine, started by the bridge: leave the answers, then wait a while for commands."""
     folder = relay_folder(args.lead)
     for answer in json.load(sys.stdin):
-        if isinstance(answer, dict) and re.fullmatch("[0-9a-f]{32}", str(answer.get("id"))):  # it becomes a file name
-            put(os.path.join(folder, "answers"), answer["id"], answer)
+        name = answer.get("id") if isinstance(answer, dict) else None
+        if isinstance(name, str) and re.fullmatch("[0-9a-f]{32}", name):  # it becomes a file name
+            put(os.path.join(folder, "answers"), name, answer)
     inbox, found, until = os.path.join(folder, "requests"), [], time.time() + args.seconds
     for old in os.listdir(os.path.join(folder, "answers")):
         if not fresh(os.path.join(folder, "answers", old), 600):  # nobody waited for it

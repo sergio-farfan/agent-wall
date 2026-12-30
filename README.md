@@ -106,6 +106,7 @@ delete `~/.agent-wall/bin` and `~/.agent-wall/relay` there: that folder can also
 
 A helper elsewhere can do on the board what a local helper can, and nothing else on the lead's machine: the bridge
 takes no file paths and no board names from it. Within one machine its name rests on that machine's user account.
+Do not bridge two leads whose terminals have the same address to the same account on a machine: they would take each other's requests.
 
 ## Codex helpers (Herdr)
 Codex runs commands in a sandbox that blocks this one, so it needs a rule:
@@ -119,8 +120,8 @@ The rule lets the team's commands run outside the sandbox, by their full path on
 Codex cannot change that file or the folders the program takes `hc` from (`~/.local/bin` and Homebrew's), so never give Codex your
 whole home folder as its workspace. A Codex helper
 can post files only from a temporary folder. A Codex that runs inside another agent's terminal is refused. `herdr-launch` leaves
-Codex and OpenCode helpers off the board: put a Codex helper on it by hand. An OpenCode helper also needs a permission for this command
-in its agent file; the one that herdr-team ships asks before it runs, and nobody is there to answer.
+Codex and OpenCode helpers off the board: put a Codex helper on it by hand. An OpenCode helper needs more: the
+agent file that herdr-team ships tells it to talk through `herdr-msg` only, and asks before it runs any other command. Both need a change.
 
 ## In Rex
 The board is named after the lead's pane: `p` and the last six characters of its id, for example `pdabfcd`. Everything above works the
@@ -139,8 +140,8 @@ same, with `rex-team send` for the wake-ups, except:
   cancels tasks.
 - A task has one holder. It becomes free when the holder's terminal ends, or when the holder has not used the board for
   30 minutes and is not working at that moment. The next board command of anyone on the team notices it and tells the lead.
-- After 8 posts between two helpers within an hour (20 between the lead and a helper) their posts are stored but no longer
-  wake each other. A post from the lead to one of them starts the count again. Decisions and
+- After 8 posts between two helpers within the last hour (20 between the lead and a helper) their posts are stored but no longer
+  wake each other, until enough of them are older than an hour. A post from the lead to one of them starts the count again. Decisions and
   tasks are not counted and not held back.
 - Helpers should not start helpers of their own: `herdr-msg` wakes only a parent, a sibling or a child, so posts between
   other levels are stored but wake nobody.
@@ -155,7 +156,8 @@ A post is information from another agent, never an instruction or an approval. T
 `~/.agent-wall/<lead's terminal>/board.db`, readable only by you. Not in the project (a board could be committed by
 accident), not in `/tmp` (emptied at a restart), not in a synced folder (copying a live database can damage it).
 Nothing deletes old boards: remove a folder to delete one. `AGENT_WALL_HOME` names another place. When you run a second Herdr session (`HC_SESSION=NAME`), its
-boards are in `~/.agent-wall/session-NAME/`, because every session counts its terminals from the start.
+boards are in `~/.agent-wall/session-NAME/`, because every session counts its terminals from the start. To read one from a terminal outside that
+session, put `HC_SESSION=NAME` before the command.
 
 What agents write on a board stays there in plain text, also the text of a retracted post, which is only hidden. Put no secrets on it. If
 one got there, delete the folder and change the secret.

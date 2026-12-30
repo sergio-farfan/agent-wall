@@ -228,7 +228,17 @@ class Board(Wall):
         self.assertNotIn("from the usual one", in_session("work", "log"))
         for text in ("from work", "from the usual one"):
             self.assertNotIn(text, in_session("../work", "log"))
-        self.assertEqual(sorted(os.listdir(self.home)), ["session-___work", "session-work", "t1"])
+        self.assertIn("board t1 is open", in_session("a.b", "init"))
+        self.assertIn("board t1 is open", in_session("a_b", "init"))
+        # What a terminal of Herdr has is the path of its session's socket.
+        env = dict(self.environment(LEAD), HC_TERMINAL_SOCKET="/x/herdr-core/work/work.sock")
+        r = subprocess.run([sys.executable, self.tool, "log"], capture_output=True, text=True, env=env, timeout=30)
+        self.assertIn("from work", r.stdout)
+        env["HC_TERMINAL_SOCKET"] = "/x/herdr-core/default/default.sock"
+        r = subprocess.run([sys.executable, self.tool, "log"], capture_output=True, text=True, env=env, timeout=30)
+        self.assertIn("from the usual one", r.stdout)
+        self.assertEqual({os.path.dirname(os.path.join(self.home, d)) for d in os.listdir(self.home)}, {self.home})
+        self.assertEqual(len(os.listdir(self.home)), 5)
 
     def test_teams_do_not_mix(self):
         self.ok(LEAD, "init")
@@ -424,7 +434,9 @@ class Panel(Wall):
             ["lead gone", [["pane.close", {"pane": "pWall"}]]],
             ["lead never seen", []],
             ["lead in another pane by now", [["pane.close", {"pane": "pWall"}]]],
-            ["two panels in the tab", []]])
+            ["two panels in the tab", []],
+            ["tasks", [["Site", "Pick a title", True, False], ["Tasks", "Choose A | B", True, False], ["Site", "Pay", True, True],
+                       ["Site", "Test", False, False], ["Tasks", "Ask [you]", False, False]]]])
 
     def test_who_can_open_it(self):
         self.refused("no board for this team", LEAD, "panel")
@@ -802,6 +814,12 @@ class Tasks(Wall):
         self.assertIn("task 6 is yours", self.ok(RES, "task", "claim"))
         self.assertIn("task 1 is done", self.ok(LEAD, "task", "done", "1", "the user chose Ada"))
 
+    def test_a_mark_before_the_group_counts_and_work_reserved_for_someone_is_handed_out(self):
+        self.assertIn("task claim does not hand it out", self.ok(LEAD, "task", "add", "[you] Choose A | B"))
+        self.refused("task 1 waits for the user", REV, "task", "claim", "1")
+        self.assertIn("woke rev", self.ok(LEAD, "task", "add", "--for", "rev", "Site | [blocked] Test it"))
+        self.assertIn("task 2 is yours", self.ok(REV, "task", "claim"))
+
     def test_only_the_lead_adds_and_judges(self):
         self.refused("only the lead adds tasks", REV, "task", "add", "my idea")
         self.ok(LEAD, "task", "add", "x")
@@ -1101,7 +1119,7 @@ class OtherMachine(Wall):
 
     def test_a_relay_writes_answers_only_under_the_name_of_a_request(self):
         outside = self.d + "/escaped"
-        r = self.call(None, "relay", "t1", "0", "5", stdin=json.dumps([{"id": outside}, {"id": "../../x"}, {"id": 7}, {"id": "a" * 32}]))
+        r = self.call(None, "relay", "t1", "0", "5", stdin=json.dumps([{"id": outside}, {"id": "../../x"}, {"id": 7}, {"id": int("1" * 32)}, {"id": "a" * 32}]))
         self.assertEqual((r.returncode, r.stdout), (0, "[]\n"), r.stderr)
         self.assertFalse(os.path.exists(outside + ".json"))
         self.assertEqual(os.listdir(self.home + "/relay/t1/answers"), ["a" * 32 + ".json"])
@@ -1219,8 +1237,10 @@ class OtherMachine(Wall):
         for answer in ("still-there", "slow-machine"):
             with open(self.d + "/" + answer, "w") as f:
                 f.write("farm/t39\n")
+            self.sql("UPDATE tasks SET expires=1")  # nor may it count as idle: nobody knows what it does
             self.assertIn("#1 claimed by far", self.ok(LEAD, "task", "list"))
             self.refused("task 1 is claimed by far", REV, "task", "claim", "1")
+            self.assertIn("stored for far (farm/t39)", self.ok(LEAD, "post", "--to", "far", "still there? " + answer))
             os.unlink(self.d + "/" + answer)
         self.assertIn("Task 1 can be claimed again: far has ended.", self.ok(LEAD, "task", "list"))
 

@@ -4,7 +4,8 @@
 From the reviews before the first announcement.
 - The lead's own `task done` no longer counts as unread for the lead.
 - A helper that hands in its work after the lead's terminal has ended gets an answer instead of an error.
-- `task claim` does not hand out tasks marked `[you]` or `[blocked]`, and refuses one marked `[you]` by number.
+- `task claim` does not hand out tasks marked `[you]` or `[blocked]` unless they are reserved for the helper that asks, and refuses one
+  marked `[you]` by number. The panel (1.1.1) and the command read the marks in the same way.
 - A helper on another machine keeps its task when Herdr leaves it out of a list because its machine answers slowly: it is asked for by name
   first.
 - A second Herdr session (`HC_SESSION`) has boards of its own.

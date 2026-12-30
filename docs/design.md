@@ -42,8 +42,9 @@ No code was taken from them.
   not been measured.
 - The limits (30 minutes; 8 and 20 posts an hour) are guesses until there is more use.
 - What Herdr lists while its core restarts: a helper that is missing from the list for a moment would lose its claim.
-- Two lead machines that serve the same remote machine and have the same terminal id would take each other's requests. Such a request
-  is refused, not run.
+- Two leads whose terminals have the same address (on two machines, or in two sessions of Herdr) and that bridge to the same user account on
+  the same machine take each other's requests there. A request is refused when the other lead has no helper of that address, but when it
+  has one, it runs on the wrong board. Do not bridge two such leads to one account.
 - Whether Herdr ever gives a new terminal the address of an old one. Its board would still be there, and the new terminal would be its
   lead. Remove the folder of a board you no longer need.
 - Boards of a second Herdr session (`HC_SESSION`): tested with a stand-in, not with a real second session.

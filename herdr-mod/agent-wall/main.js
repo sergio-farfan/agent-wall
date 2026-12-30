@@ -1,5 +1,5 @@
 // Agent wall panel: tasks, helpers and posts of one agent-wall board, live and read-only (props: { board, title?, db? }).
-// Author: Sergio Farfan <sergio.farfan@gmail.com>. Version 1.1.0, 2026-12-29.
+// Author: Sergio Farfan <sergio.farfan@gmail.com>. Version 1.1.1, 2026-12-30.
 // License: MIT (see LICENSE). https://github.com/sergio-farfan/agent-wall
 // "agent-wall panel" opens it with { beside, width, opened } too: the lead's pane, the width it gets once, and when.
 // A task text may start with "Group | " and with the tags [you] (waits for the person) and [blocked].
@@ -14,11 +14,14 @@ const POSTS = "SELECT p.seq, p.author, p.kind, p.body, p.ts, coalesce(a.name, p.
 
 function parseTask(row) {
   let body = row.body.trim(), group = "Tasks", you = false, blocked = false, m;
-  if ((m = body.match(/^([^|\n]{1,60})\s\|\s/))) { group = m[1].trim(); body = body.slice(m[0].length); }
-  while ((m = body.match(/^\[(you|blocked)\]\s*/i))) {
-    if (m[1].toLowerCase() === "you") you = true; else blocked = true;
-    body = body.slice(m[0].length);
-  }
+  const tags = () => {  // the same as marks() in agent-wall
+    while ((m = body.match(/^\s*\[(you|blocked)\]\s*/i))) {
+      if (m[1].toLowerCase() === "you") you = true; else blocked = true;
+      body = body.slice(m[0].length);
+    }
+  };
+  tags();
+  if (!you && !blocked && (m = body.match(/^([^|\n]{1,60})\s\|\s/))) { group = m[1].trim(); body = body.slice(m[0].length); tags(); }
   const done = row.state === "done" || row.state === "accepted";
   return { id: row.id, group, text: body, you: you && !done, blocked: blocked && !done, done, active: row.state === "claimed" };
 }
