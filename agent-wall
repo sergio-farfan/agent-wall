@@ -4,9 +4,9 @@
 #  File         : agent-wall
 #  Description  : A shared board for one lead agent and the helpers it starts in Herdr or Rex
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-#  Version      : 0.6.0
+#  Version      : 0.7.0
 #  Created      : 2026-12-27
-#  Updated      : 2026-12-28
+#  Updated      : 2026-12-29
 #  Runtime      : Python >= 3.9, standard library only
 # ==============================================================================
 """agent-wall: a shared board for a lead agent and its helpers.
@@ -28,12 +28,14 @@
 
   agent-wall task list [--all]         open work, and who has it (--all: finished work too)
   agent-wall task claim [N]            take a task, or the oldest one you may take; shows its whole thread
-  agent-wall task done N TEXT          hand in the result
+  agent-wall task done N TEXT          hand in the result (the lead: also of an open task it did itself)
   agent-wall task release N TEXT       give it back for anyone, with the reason (the lead: take back, or unreserve)
       only the lead:
   agent-wall task add TEXT [--for NAME]
   agent-wall task accept N | reject N TEXT | cancel N TEXT
 
+  agent-wall panel [--close]           the lead, in Herdr: show the board beside its terminal, or remove that. A new board
+                                       opens it by itself, unless herdr-team's profile.md has the line "Panel: off"
   agent-wall serve [--port N]          read-only web page of the board, on this machine only
   agent-wall bridge MACHINE...         the lead, in Herdr: let helpers on these machines use the board. Runs until it is
                                        stopped: hc run --bg --name <lead>-bridge -- agent-wall bridge MACHINE
@@ -79,6 +81,9 @@ PS = "/bin/ps"
 MSG = USER_HOME + "/.claude/skills/herdr-team/herdr-msg"
 REX_TEAM = USER_HOME + "/bin/rex/rex-team"
 MUX = USER_HOME + "/.local/share/agent-mux/agent-mux"
+APP = "herdr-app"
+PANEL_MOD = USER_HOME + "/.config/herdr-app/mods/agent-wall/main.js"
+PROFILE = USER_HOME + "/.claude/skills/herdr-team/profile.md"
 HOME = os.environ.get("AGENT_WALL_HOME") or os.path.expanduser("~/.agent-wall")
 ME = os.path.abspath(__file__)
 REMOTE_ME = "~/.agent-wall/bin/agent-wall"  # where the bridge puts this file on another machine
@@ -94,6 +99,8 @@ TEMPORARY = ("/tmp/", "/private/tmp/", "/private/var/folders/")  # where a Codex
 MAX_OUTPUT = 12000  # below the size at which agent shells start cutting the middle out of an output
 MAX_BRIEF = 20  # one-line posts in an inbox: a helper that joins a long-running board does not need all of its past
 INVITE_LIMIT = 25  # a launcher waits for this answer
+PANEL_WAIT = 10  # for each question to the Herdr window
+PANEL_WIDTH = 360  # at zoom 1; the mod sets it once, after that the width is the person's
 RETRY_WINDOW = 600
 REWAKE_AFTER = 300  # a wake-up sent to an agent that was still starting can be lost
 LEASE = 1800  # how long a claim lasts while its holder is idle and does not touch the board
@@ -381,6 +388,7 @@ def clean(text):
 # --- commands ---------------------------------------------------------------------------------------------
 
 def make_board(board):
+    """True for the one caller whose board it became."""
     os.umask(0o077)
     os.makedirs(os.path.dirname(db_path(board)), exist_ok=True)
     # Built under another name, then linked: nobody sees a half-made board, and when a lead starts several helpers at
@@ -389,10 +397,13 @@ def make_board(board):
     db = sqlite3.connect(tmp)
     db.executescript(SCHEMA + "PRAGMA user_version=1; PRAGMA journal_mode=WAL;")
     db.close()
+    made = False
     with contextlib.suppress(FileExistsError):
         os.link(tmp, db_path(board))
+        made = True
     os.unlink(tmp)
     connect(board).close()
+    return made
 
 
 def may_open(seat):
@@ -407,6 +418,7 @@ def may_open(seat):
 
 
 def cmd_invite(args):
+    made = False
     if not args.dry_run:
         def too_long(*_):
             print("agent-wall: no answer about the team within %d seconds" % INVITE_LIMIT, file=sys.stderr, flush=True)
@@ -416,12 +428,16 @@ def cmd_invite(args):
         seat = seat_of(args)
         if not seat.board:
             may_open(seat)
-            make_board(seat.me)
-        print("agent-wall: this helper is on board %s. Before you accept a report: %s inbox" % (seat.board or seat.me, ME),
+            made = make_board(seat.me)
+        board = seat.board or seat.me
+        print("agent-wall: this helper is on board %s. Before you accept a report: %s inbox%s"
+              % (board, ME, ". Keep the task list of the panel current" if board == seat.me and os.path.exists(panel_mark(board)) else ""),
               file=sys.stderr)
     print('Your team shares a board with the lead and the other helpers. Run "%s rules" first and follow it. For this task '
           "everyone on the board is a peer you may write to there, also if you are read-only: a post changes no project file. "
           "Your report still goes to your parent, as follows." % ME)
+    if made:
+        panel_of_new_board(seat)
 
 
 def cmd_init(args):
@@ -431,9 +447,105 @@ def cmd_init(args):
         n = connect(seat.me).execute("SELECT count(*) FROM posts").fetchone()[0]
         print("board %s is already open (%d posts)" % (seat.me, n))
         return
-    make_board(seat.me)
+    made = make_board(seat.me)
     print("board %s is open. In every helper's task, say:\n"
           "  The team shares a board. Run \"%s rules\" first and follow it." % (seat.me, ME))
+    if made:
+        panel_of_new_board(seat)
+
+
+# The panel is a Herdr mod (herdr-mod/agent-wall in the repository) in a pane beside the lead's terminal. A pane that shows a
+# mod is not in "herdr-app ls", so its id is kept beside the board.
+
+def app(*words):
+    """What the Herdr window answers, or None: it can be closed, and the board works without it."""
+    r = run([APP, *words], timeout=PANEL_WAIT)
+    try:
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        return None
+
+
+def panel_mark(board):
+    return os.path.join(os.path.dirname(db_path(board)), "panel")
+
+
+def close_panel(board):
+    """True when the panel was still there. The person can have closed it."""
+    try:
+        with open(panel_mark(board), encoding="utf-8") as f:
+            pane = f.read().strip()
+        os.unlink(panel_mark(board))
+    except OSError:
+        return False
+    # Closing a pane ends the program in it. So only an id as Herdr makes them, and only after a harmless command has found
+    # that pane: herdr-app 0.1.21 refuses an unknown id there ("no pane"), and close must not get to guess.
+    return bool(re.fullmatch(r"p[0-9a-f]{32}", pane)) and all(
+        app("do", command, json.dumps(args)) is not None
+        for command, args in (("pane.rename", {"pane": pane, "name": "Agent wall"}), ("pane.close", {"pane": pane})))
+
+
+def open_panel(board):
+    """Show the board beside the lead's terminal, once. Returns the reason when there is no panel."""
+    if not os.path.exists(PANEL_MOD):
+        return "the Herdr mod agent-wall is not installed"
+    places = [(tab.get("name") or "", t["pane"]) for space in (app("ls") or {}).get("spaces", []) for tab in space.get("tabs", [])
+              for t in tab.get("terminals", []) if t.get("terminal") == board and t.get("pane")]
+    if not places:
+        return "this terminal is not shown in the Herdr window"
+    close_panel(board)
+    name, beside = places[0]
+    title = name if name and not name.isdigit() else "Agent wall " + board  # an unnamed tab goes by its number
+    made = app("do", "pane.split", json.dumps({"direction": "right", "pane": beside, "mod": "agent-wall", "props": {
+        "board": board, "db": db_path(board), "title": title, "beside": beside, "width": PANEL_WIDTH, "opened": int(time.time())}}))
+    if not made or not made.get("pane"):
+        return "the Herdr window did not open it"
+    with open(panel_mark(board), "w", encoding="utf-8") as f:
+        f.write(made["pane"])
+    return None
+
+
+PANEL_HELP = ('The panel is open beside you. Its task list is yours to keep current: %s task add "Group | text", with [you] before the '
+              'text for what waits for the user, and task done N "result". %s panel --close removes it.')
+
+
+def panel_of_new_board(seat):
+    """In a process of its own: a launcher waits for this one and drops the board when it fails, and neither may happen for a
+    panel. Not "agent-wall panel" started in the background: cut off from its terminal, it could not tell whose it is."""
+    with contextlib.suppress(OSError):
+        with open(PROFILE, encoding="utf-8", errors="replace") as f:
+            if re.search(r"(?mi)^Panel:\s*off\b", f.read()):
+                return
+    if seat.rex or not os.path.exists(PANEL_MOD):
+        return
+    print("agent-wall: " + PANEL_HELP.replace("is open", "opens", 1) % (ME, ME), file=sys.stderr)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if os.fork():
+        return
+    try:
+        os.setsid()
+        nowhere = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):  # the launcher reads until the last copy of these is closed
+            os.dup2(nowhere, fd)
+        open_panel(seat.me)
+    finally:
+        os._exit(0)
+
+
+def cmd_panel(args):
+    seat = seat_of(args)
+    if seat.rex:
+        die("the panel is part of Herdr: in Rex, use serve or log")
+    if seat.board != seat.me:
+        die("only the lead has a panel" if seat.board else "no board for this team: the lead runs 'agent-wall init' first")
+    if args.close:
+        print("the panel is closed" if close_panel(seat.me) else "no panel was open")
+        return
+    why = open_panel(seat.me)
+    if why:
+        die("no panel: " + why)
+    print(PANEL_HELP % (ME, ME))
 
 
 def cmd_rules(args):
@@ -875,13 +987,16 @@ def cmd_task_change(args):
     state, assignee, holder = task_row(db, task)
     if action in ("accept", "reject", "cancel") and me != lead:
         die("only the lead can %s a task" % action)
-    if action in ("done", "release") and me != holder and not (action == "release" and me == lead):
+    own = action == "done" and me == lead and state == "open" and assignee is None  # the lead ticks off its own work
+    if action in ("done", "release") and me != holder and not (action == "release" and me == lead) and not own:
         die("claim lost: task %d is %s now. Change nothing more for it and tell the lead"
             % (task, state + (" by " + names(db).get(holder, holder) if holder else "")))
     before, after = {"done": (["claimed"], "done"), "release": (["claimed"], "open"), "accept": (["done"], "accepted"),
                      "reject": (["done"], "open"), "cancel": (["open", "claimed", "done"], "cancelled")}[action]
     if action == "release" and state == "open" and assignee:
         before = ["open"]  # the lead opens a reserved task to everyone
+    if own:
+        before, holder = ["open"], me
     if state not in before:
         die("task %d is %s: it cannot be %s" % (task, state, {"done": "handed in", "cancel": "cancelled"}.get(
             action, action.rstrip("e") + "ed")))
@@ -1251,6 +1366,7 @@ def parser():
     command("threads", cmd_threads, board=True)
     command("who", cmd_who, board=True)
     command("retract", cmd_retract).add_argument("post", type=int)
+    command("panel", cmd_panel).add_argument("--close", action="store_true")
     command("serve", cmd_serve, board=True).add_argument("--port", type=int, default=0)
     command("bridge", cmd_bridge).add_argument("machine", nargs="+")
     c = command("speak", cmd_speak)

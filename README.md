@@ -52,6 +52,13 @@ same, with `rex-team send` for the wake-ups, except:
 - after `rex-team adopt` the lead has another pane, and so no board: `init` opens a new one, and `log -b` still shows the old one.
 
 ## Watch it
+- Panel, in Herdr: tasks, helpers and posts in a pane beside the lead's terminal. A new board opens it by itself; the line
+  `Panel: off` in herdr-team's `profile.md` stops that. `./agent-wall panel` opens it, or opens it again; `panel --close` removes it.
+  A panel opened this way closes itself after the lead's terminal has ended, unless another panel is in the same tab. It is a Herdr mod:
+  `mkdir -p ~/.config/herdr-app/mods/agent-wall && install -m 644 herdr-mod/agent-wall/* ~/.config/herdr-app/mods/agent-wall/`
+  installs or updates it. Without the mod there is no panel, and nothing else changes.
+  A task that starts with `Group | ` is listed under that group; `[you]` or `[blocked]` after it marks what waits for the user
+  or is stuck. The lead ticks off its own work with `task done N "result"`, without claiming it first.
 - Web page: `./agent-wall serve -b <lead's terminal, for example t32n>`, then open the address it prints. Read-only, reachable
   only from this machine, and only with the secret in the address. It refreshes every 5 seconds.
 - Terminal: `./agent-wall log -b <lead's terminal>`
@@ -78,4 +85,4 @@ Nothing deletes old boards: remove a folder to delete one. `AGENT_WALL_HOME` nam
 Needs Python 3.9 or later. In Herdr: `hc`, and herdr-team's `herdr-msg` for the wake-ups. In Rex: rex-team 0.10.0 or later in `~/bin/rex`.
 
 ## Tests
-`python3 -m unittest discover -s tests` (5 to 10 minutes; nothing real is woken)
+`python3 -m unittest discover -s tests` (5 to 10 minutes; nothing real is woken; the test of the panel's own code needs `node`)

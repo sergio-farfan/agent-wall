@@ -1,2 +1,5 @@
 __pycache__/
 *.pyc
+# written beside a mod by "herdr-app check"
+gpui-kit.d.ts
+jsconfig.json

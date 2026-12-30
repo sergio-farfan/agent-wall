@@ -1,0 +1,31 @@
+#!/usr/bin/python3 -I
+# ==============================================================================
+#  Title        : herdr-app stand-in
+#  File         : tests/fake-herdr-app
+#  Description  : Answers "ls" from $FAKE_HC/window.json (absent: the window is closed) and records every "do" in $FAKE_HC/window-log. Shapes as herdr-app 0.1.21 gives them
+#  Author       : Sergio Farfan <sergio.farfan@gmail.com>
+#  Version      : 0.1.0
+#  Created      : 2026-12-29
+#  Updated      : 2026-12-29
+#  Runtime      : Python >= 3.9, standard library only
+# ==============================================================================
+import json, os, sys, time
+d = os.environ["FAKE_HC"]
+if os.path.exists(d + "/window-hangs"):
+    open(d + "/window-asked", "a").close()
+    time.sleep(6)
+if not os.path.exists(d + "/window.json"):
+    sys.exit('{"error": "Herdr is not running"}')
+if sys.argv[1] == "ls":
+    print(open(d + "/window.json").read())
+else:
+    command, args = sys.argv[2], json.loads(sys.argv[3])
+    with open(d + "/window-log", "a") as f:
+        f.write(json.dumps([command, args]) + "\n")
+    log = open(d + "/window-log").read()
+    if command == "pane.split":
+        print(json.dumps({"pane": "p%032x" % log.count("pane.split")}))
+    elif os.path.exists(d + "/closed-by-hand"):
+        sys.exit('{"error": "no pane \\"%s\\""}' % args["pane"])
+    else:
+        print('{"ok": true}')

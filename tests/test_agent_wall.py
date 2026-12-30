@@ -2,11 +2,11 @@
 # ==============================================================================
 #  Title        : agent-wall tests
 #  File         : tests/test_agent_wall.py
-#  Description  : Runs the real agent-wall command against stand-ins for hc, herdr-msg, rex-team and agent-mux
+#  Description  : Runs the real agent-wall command against stand-ins for hc, herdr-app, herdr-msg, rex-team and agent-mux
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-#  Version      : 0.6.0
+#  Version      : 0.7.0
 #  Created      : 2026-12-27
-#  Updated      : 2026-12-28
+#  Updated      : 2026-12-29
 #  Runtime      : Python >= 3.9, standard library only
 # ==============================================================================
 # Run: python3 -m unittest discover -s tests   (from the repository root)
@@ -31,6 +31,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.environ.get("AGENT_WALL_UNDER_TEST") or os.path.join(os.path.dirname(HERE), "agent-wall")
+MOD = os.path.join(os.path.dirname(HERE), "herdr-mod", "agent-wall", "main.js")
 NOT_AN_ANCESTOR = 999999
 # The tables as step 1 made them (0.1.0, 27 December 2026).
 FORMAT_1 = """
@@ -69,6 +70,9 @@ class Wall(unittest.TestCase):
                          ('\nPS = "/bin/ps"\n', os.path.join(HERE, "fake-ps")),
                          ('\nREX_TEAM = USER_HOME + "/bin/rex/rex-team"\n', os.path.join(HERE, "fake-rex-team")),
                          ('\nMUX = USER_HOME + "/.local/share/agent-mux/agent-mux"\n', os.path.join(HERE, "fake-agent-mux")),
+                         ('\nAPP = "herdr-app"\n', os.path.join(HERE, "fake-herdr-app")),
+                         ('\nPANEL_MOD = USER_HOME + "/.config/herdr-app/mods/agent-wall/main.js"\n', self.d + "/main.js"),
+                         ('\nPROFILE = USER_HOME + "/.claude/skills/herdr-team/profile.md"\n', self.d + "/profile.md"),
                          ('\nRELAY_WAIT = 20', 1), ('\nINVITE_LIMIT = 25', 3)):
             self.assertEqual(src.count(old), 1, old)
             src = src.replace(old, "\n%s = %r%s" % (old.split()[0], new, "\n" if old.endswith("\n") else ""))
@@ -111,7 +115,8 @@ class Wall(unittest.TestCase):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as f:
                 json.dump({"address": t["address"], "pid": 1000000, "foreground": {"pid": pid}}, f)
-        for shared in ("ls.json", "deaf", "wakes", "hang", "path-of-herdr-msg"):
+        for shared in ("ls.json", "deaf", "wakes", "hang", "path-of-herdr-msg", "window.json", "window-log", "window-hangs",
+                       "window-asked", "closed-by-hand"):
             os.symlink(os.path.join(self.d, shared), os.path.join(d, shared))
         env = {k: v for k, v in os.environ.items() if not k.startswith(("HC_", "REX_"))}
         env.update(FAKE_HC=d, AGENT_WALL_HOME=self.home)
@@ -189,7 +194,7 @@ class Board(Wall):
         wall = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(wall)
         wall.HOME = self.home
-        wall.make_board("t1")
+        self.assertFalse(wall.make_board("t1"))  # so only the faster one opens the panel
         self.assertIn("  | already here", self.ok(LEAD, "log"))
         self.assertLessEqual(set(os.listdir(self.home + "/t1")), {"board.db", "board.db-wal", "board.db-shm"})
 
@@ -242,6 +247,159 @@ class Board(Wall):
         self.assertEqual([(r.returncode, r.stderr) for r in results], [(0, "")] * 6)
         self.assertIn("  | from step 1", results[0].stdout)
         self.assertIn("added task #2", self.ok(LEAD, "task", "add", "new"))
+
+
+class Panel(Wall):
+    def setUp(self):
+        super().setUp()
+        with open(self.tool, encoding="utf-8") as f:
+            src = f.read()
+        with open(self.tool, "w", encoding="utf-8") as f:
+            f.write(src.replace("\nINVITE_LIMIT = 3 ", "\nINVITE_LIMIT = 25 "))  # a busy machine must not decide these
+        open(self.d + "/main.js", "w").close()
+        self.window("ANZ")
+
+    def window(self, tab, terminal=LEAD):
+        with open(self.d + "/window.json", "w") as f:
+            json.dump({"spaces": [{"id": "sp1", "tabs": [
+                {"id": "tb0", "name": "other", "terminals": [{"terminal": STRANGER, "pane": "p" + "9" * 32}]},
+                {"id": "tb1", "name": tab, "terminals": [{"terminal": terminal, "pane": "p" + "a" * 32}]}]}]}, f)
+
+    def asked(self):
+        """What the window was told to do, without the time of opening."""
+        try:
+            with open(self.d + "/window-log") as f:
+                log = [json.loads(l) for l in f]
+        except FileNotFoundError:
+            return []
+        for _, args in log:
+            self.assertAlmostEqual(args.get("props", {}).pop("opened", time.time()), time.time(), delta=60)
+        return log
+
+    def shown(self):
+        """A new board opens its panel in the background: wait until that has ended."""
+        end = time.time() + 20
+        while not os.path.exists(self.home + "/t1/panel"):
+            self.assertLess(time.time(), end, "no panel was opened")
+            time.sleep(0.05)
+        return self.asked()
+
+    def split(self, title="ANZ"):
+        return ["pane.split", {"direction": "right", "pane": "p" + "a" * 32, "mod": "agent-wall", "props": {
+            "board": "t1", "db": self.home + "/t1/board.db", "title": title, "beside": "p" + "a" * 32, "width": 360}}]
+
+    def closing(self, n):
+        pane = "p" + "0" * 31 + str(n)
+        return [["pane.rename", {"pane": pane, "name": "Agent wall"}], ["pane.close", {"pane": pane}]]
+
+    def test_a_new_board_shows_its_panel_once(self):
+        first = self.call(LEAD, "invite")
+        self.assertEqual(self.shown(), [self.split()])
+        second, helpers = self.call(LEAD, "invite"), self.call(REV, "invite")
+        self.assertEqual([r.returncode for r in (first, second, helpers)], [0, 0, 0])
+        self.assertEqual(first.stdout, second.stdout)
+        self.assertEqual(self.asked(), [self.split()])
+        self.assertIn("The panel opens beside you", first.stderr)
+        self.assertIn("inbox. Keep the task list of the panel current\n", second.stderr)
+        self.assertNotIn("panel", helpers.stderr)
+
+    def test_a_board_opened_by_hand_shows_it_too_and_a_dry_run_does_not(self):
+        self.ok(LEAD, "invite", "--dry-run")
+        self.assertEqual(self.asked(), [])
+        self.ok(LEAD, "init")
+        self.shown()
+        self.ok(LEAD, "init")
+        self.assertEqual(self.asked(), [self.split()])
+
+    def test_the_profile_switches_it_off_but_not_the_command(self):
+        with open(self.d + "/profile.md", "wb") as f:
+            f.write(b"Board: on\nName: \xff not UTF-8\nPanel: off\n")
+        r = self.call(LEAD, "invite")
+        self.assertEqual((r.returncode, "panel" in r.stderr), (0, False), r.stderr)
+        self.assertEqual(self.asked(), [])
+        self.assertIn("The panel is open", self.ok(LEAD, "panel"))
+        self.assertEqual(self.asked(), [self.split()])
+
+    def test_without_a_window_the_board_opens_all_the_same(self):
+        os.unlink(self.d + "/window.json")
+        r = self.call(LEAD, "invite")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Your team shares a board", r.stdout)
+        self.assertIn("No tasks.", self.ok(LEAD, "task", "list"))
+        self.refused("no panel: this terminal is not shown in the Herdr window", LEAD, "panel")
+        self.window("ANZ", terminal="t77")
+        self.refused("no panel: this terminal is not shown in the Herdr window", LEAD, "panel")
+        self.assertEqual(self.asked(), [])
+
+    def test_a_launcher_does_not_wait_for_a_window_that_hangs(self):
+        open(self.d + "/window-hangs", "w").close()  # for 6 seconds
+        start = time.time()
+        r = self.call(LEAD, "invite")
+        self.assertLess(time.time() - start, 5)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Your team shares a board", r.stdout)
+        self.assertEqual(self.shown(), [self.split()])
+
+    def test_opening_it_again_replaces_it_and_closing_removes_it(self):
+        self.ok(LEAD, "init")
+        self.shown()
+        self.ok(LEAD, "panel")
+        self.assertEqual(self.asked(), [self.split(), *self.closing(1), self.split()])
+        self.assertIn("the panel is closed", self.ok(LEAD, "panel", "--close"))
+        self.assertEqual(self.asked()[4:], self.closing(2))
+        self.assertIn("no panel was open", self.ok(LEAD, "panel", "--close"))
+        self.assertEqual(len(self.asked()), 6)
+
+    def test_one_the_person_closed_is_not_closed_again_and_can_be_opened_again(self):
+        self.ok(LEAD, "init")
+        self.shown()
+        open(self.d + "/closed-by-hand", "w").close()
+        self.ok(LEAD, "panel")
+        self.assertEqual(self.asked(), [self.split(), self.closing(1)[0], self.split()])
+        self.assertIn("no panel was open", self.ok(LEAD, "panel", "--close"))
+
+    def test_only_a_pane_id_is_ever_closed(self):
+        self.ok(LEAD, "init")
+        self.shown()
+        for text in ("t2", "adopt:p:t2", "", "p1 p2"):
+            with open(self.home + "/t1/panel", "w") as f:
+                f.write(text)
+            self.assertIn("no panel was open", self.ok(LEAD, "panel", "--close"))
+        self.assertEqual(self.asked(), [self.split()])
+
+    def test_an_unnamed_tab_gets_a_title(self):
+        self.window("5")
+        self.ok(LEAD, "init")
+        self.assertEqual(self.shown(), [self.split("Agent wall t1")])
+        self.window(None)
+        self.ok(LEAD, "panel")
+        self.assertEqual(self.asked()[-1], self.split("Agent wall t1"))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_mod_sets_its_width_once_and_goes_with_its_lead(self):
+        r = subprocess.run(["node", os.path.join(HERE, "panel_mod.mjs"), MOD], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        narrower = lambda px: [["pane.resize", {"direction": "right", "pane": "pLead", "px": px}]]
+        self.assertEqual([json.loads(l) for l in r.stdout.splitlines()], [
+            ["width once", narrower(360)],  # 900 - 360 * 1.5
+            ["width after a restart of the window", []],
+            ["width of a new panel", narrower(540)],
+            ["already narrow", []],
+            ["opened by hand", []],
+            ["lead missing for a moment", []],
+            ["lead gone", [["pane.close", {"pane": "pWall"}]]],
+            ["lead never seen", []],
+            ["lead in another pane by now", [["pane.close", {"pane": "pWall"}]]],
+            ["two panels in the tab", []]])
+
+    def test_who_can_open_it(self):
+        self.refused("no board for this team", LEAD, "panel")
+        self.ok(LEAD, "init")
+        self.shown()
+        self.refused("only the lead has a panel", REV, "panel")
+        self.refused("only the lead has a panel", REV, "panel", "--close")
+        os.unlink(self.d + "/main.js")
+        self.refused("the Herdr mod agent-wall is not installed", LEAD, "panel")
 
 
 class Posting(Wall):
@@ -550,6 +708,17 @@ class Tasks(Wall):
         self.assertIn("task 1 is accepted", self.ok(LEAD, "task", "accept", "1"))
         self.assertIn("No tasks.", self.ok(None, "task", "list", "-b", "t1"))
         self.assertIn("#1 accepted by rev", self.ok(LEAD, "task", "list", "--all"))
+
+    def test_the_lead_ticks_off_its_own_work_and_nobody_elses(self):
+        self.ok(LEAD, "task", "add", "Plan | write the plan")
+        self.assertIn("task 1 is done", self.ok(LEAD, "task", "done", "1", "see PLAN.md"))
+        self.assertIn("#1 done by lead, 0 min: Plan | write the plan", self.ok(LEAD, "task", "list"))
+        self.ok(LEAD, "task", "add", "--for", "rev", "Review it")
+        self.refused("claim lost: task 3 is open now", LEAD, "task", "done", "3", "not mine")
+        self.ok(REV, "task", "claim")
+        self.refused("claim lost: task 3 is claimed by rev now", LEAD, "task", "done", "3", "not mine")
+        self.ok(LEAD, "task", "add", "free")
+        self.refused("claim lost: task 5 is open now", REV, "task", "done", "5", "never claimed")
 
     def test_only_the_lead_adds_and_judges(self):
         self.refused("only the lead adds tasks", REV, "task", "add", "my idea")
@@ -992,6 +1161,12 @@ class Rex(Wall):
                 return [line.split()[0] for line in f]
         except FileNotFoundError:
             return []
+
+    def test_there_is_no_panel_in_rex(self):
+        open(self.d + "/main.js", "w").close()
+        self.said(REX_LEAD, "init")
+        self.not_done("the panel is part of Herdr", REX_LEAD, "panel")
+        self.assertFalse(os.path.exists(self.d + "/window-log"))
 
     def test_a_team_in_rex_posts_and_wakes_each_other(self):
         self.said(REX_LEAD, "init")
