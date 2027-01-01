@@ -940,9 +940,14 @@ def free_claims(seat):
         elif state == "open" and gone(assignee):
             why = "it was meant for %s, who has ended" % names(db).get(assignee, assignee)
         if why:
+            kept = None if gone(assignee) else assignee
             db.execute("UPDATE tasks SET state='open', holder=NULL, expires=NULL, assignee=?, updated=? WHERE id=?",
-                       (None if gone(assignee) else assignee, now, task))
-            text = "Task %d can be claimed again: %s." % (task, why)
+                       (kept, now, task))
+            if kept:  # still reserved: only that agent can claim it, until the lead opens it to everyone
+                text = "Task %d is open again but still reserved for %s: %s. task release %d opens it to everyone." % (
+                    task, names(db).get(kept, kept), why, task)
+            else:
+                text = "Task %d can be claimed again: %s." % (task, why)
             freed.append((text, add_post(seat, "board", "task", text, [seat.board], now, task)[1]))
     db.execute("COMMIT")
     for text, due in freed:
@@ -1004,12 +1009,14 @@ def cmd_task_claim(args):
         die("you still have task %d: finish it with task done, or give it back with task release" % held)
     if args.task is None:
         # Not one this agent gave back: it would claim and release the same task in turns.
-        # Nor one that waits for the user: a decision the lead left to a person is not work. What the lead reserved for
-        # this agent, or sent back to it, is.
+        # Nor one that waits for the user: a decision the lead left to a person is not work, not even when it is reserved
+        # for this agent (by number it is refused in the same way). A task that is only stuck ([blocked]) is handed out
+        # when the lead reserved it for this agent, or sent it back to it.
         row = next((r for r in db.execute(
             "SELECT t.id, p.body, assignee FROM tasks t JOIN posts p ON p.seq=t.id WHERE state='open' AND (assignee=? OR assignee IS NULL"
             " AND NOT EXISTS(SELECT 1 FROM posts WHERE thread=t.id AND author=? AND kind='task' AND body LIKE 'released: %'))"
-            " ORDER BY assignee IS NULL, t.id", (me, me)).fetchall() if r[2] or not marks(r[1])), None)
+            " ORDER BY assignee IS NULL, t.id", (me, me)).fetchall()
+            if "[you]" not in marks(r[1]) and (r[2] or not marks(r[1]))), None)
         if not row:
             die("there is no task for you to claim")
         task = row[0]
@@ -1059,13 +1066,14 @@ def cmd_task_change(args):
     if state not in before:
         die("task %d is %s: it cannot be %s" % (task, state, {"done": "handed in", "cancel": "cancelled"}.get(
             action, action.rstrip("e") + "ed")))
-    if action == "reject":  # back to who did it, or to anyone when that agent has ended
-        assignee = holder if holder in seat.team else None
+    told = holder or assignee  # who hears what the lead does: the one with the task, or the one it is reserved for
+    if action == "reject":  # back to who did it, or to anyone when that agent has ended; the lead's own work is not reserved for it
+        assignee = holder if holder in seat.team and holder != lead else None
     if action == "release":
         assignee = None
     db.execute("UPDATE tasks SET state=?, assignee=?, holder=?, expires=NULL, updated=? WHERE id=?",
                (after, assignee, None if after == "open" else holder, now, task))
-    to = [lead] if me != lead else [holder] if holder in seat.team and holder != me and action != "accept" else []
+    to = [lead] if me != lead else [told] if told in seat.team and told != me and action != "accept" else []
     word = {"done": "done", "accept": "accepted", "reject": "rejected", "release": "released", "cancel": "cancelled"}[action]
     _, due, notes = add_post(seat, me, "task", word + (": " + text if text else ""), to, now, task)
     db.execute("COMMIT")
@@ -1160,7 +1168,8 @@ def cmd_serve(args):
         server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), Page)
     except (OSError, OverflowError) as e:
         die("cannot listen on port %d: %s" % (args.port, e))
-    print("http://127.0.0.1:%d%s\nRead-only. Stop it with ctrl+c." % (server.server_port, path), flush=True)
+    # The address is read from the socket, so it says where the server really listens.
+    print("http://%s:%d%s\nRead-only. Stop it with ctrl+c." % (server.server_address[0], server.server_port, path), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -1474,7 +1483,9 @@ def main():
             if args.seat.upstream and not args.seat.board:
                 sys.exit(forward(args))
         args.fn(args)
-    except sqlite3.Error as e:
+    except BrokenPipeError:  # the reader of a pipe (head) went away: not a board problem
+        sys.exit(1)
+    except (sqlite3.Error, OSError, UnicodeError) as e:
         die("the board could not be read or written: %s" % e)
 
 
