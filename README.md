@@ -79,6 +79,15 @@ command as it is written.
   another panel is in the same tab. Without the mod, or while no Herdr window is open, there is no panel,
   and nothing else changes.
 
+  A Herdr window on another computer that shows the lead's space draws the panel itself, so the mod must be installed there too;
+  otherwise the pane says "no mod folder". It reads the board on the lead's machine, through the connection Herdr already has. To
+  install or update it there, run this on that computer, with the lead's machine as `hc machine ls` names it:
+
+  ```sh
+  mkdir -p ~/.config/herdr-app/mods
+  hc exec --on MACHINE tar -C .config/herdr-app/mods -cf - agent-wall | tar -C ~/.config/herdr-app/mods -xf -
+  ```
+
   A task that starts with `Group | ` is listed under that group; `[you]` or `[blocked]` after it marks what waits for you or is
   stuck. The panel's first message tells the lead so; without the panel, tell it yourself. `task claim` never picks a
   marked task by itself, and a task marked `[you]` cannot be claimed at all. The lead ticks off its own work with `task done N "result"`, without claiming it first.

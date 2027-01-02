@@ -436,7 +436,14 @@ class Panel(Wall):
             ["lead in another pane by now", [["pane.close", {"pane": "pWall"}]]],
             ["two panels in the tab", []],
             ["tasks", [["Site", "Pick a title", True, False], ["Tasks", "Choose A | B", True, False], ["Site", "Pay", True, True],
-                       ["Site", "Test", False, False], ["Tasks", "Ask [you]", False, False]]]])
+                       ["Site", "Test", False, False], ["Tasks", "Ask [you]", False, False]]],
+            # each: where the board is read and which file, the helpers (and who leads), what the window is asked to do, the error
+            ["board of this computer", [[None, "/h/.agent-wall/t1/board.db"], [["t1", True], ["t2", False]], [], None]],
+            ["board of another computer", [["mac", "/mac/board.db"], [["t1", True], ["t3", False], ["linux/t5", False]], [], None]],
+            ["the same, opened by hand", [["mac", ".agent-wall/t1/board.db"], [["t1", True], ["t3", False], ["linux/t5", False]], [], None]],
+            ["no list of helpers from there", [["mac", "/mac/board.db"], [], [], None]],
+            ["lead gone there, one here", []],
+            ["started while hidden", [0, ["mac", ".agent-wall/t1/board.db"]]]])
 
     def test_who_can_open_it(self):
         self.refused("no board for this team", LEAD, "panel")

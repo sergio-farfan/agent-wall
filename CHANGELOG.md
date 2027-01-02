@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- The panel (1.2.0) also works in a Herdr window on another computer: it reads the board, and lists the helpers, on the lead's machine.
+  Before, it looked for the board on the computer that showed it. There it changes no width and closes no pane.
+
 ## 0.7.1 (30 December 2026)
 From the reviews before the first announcement.
 - The lead's own `task done` no longer counts as unread for the lead.
