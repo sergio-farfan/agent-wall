@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.2 (1 January 2027)
 - The panel (1.2.0) also works in a Herdr window on another computer: it reads the board, and lists the helpers, on the lead's machine.
   Before, it looked for the board on the computer that showed it. There it changes no width and closes no pane.
 

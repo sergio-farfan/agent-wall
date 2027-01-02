@@ -4,9 +4,9 @@
 #  File         : tests/test_agent_wall.py
 #  Description  : Runs the real agent-wall command against stand-ins for hc, herdr-app, herdr-msg, rex-team and agent-mux
 #  Author       : Sergio Farfan <sergio.farfan@gmail.com>
-#  Version      : 0.7.1
+#  Version      : 0.7.2
 #  Created      : 2026-12-27
-#  Updated      : 2026-12-30
+#  Updated      : 2027-01-01
 #  License      : MIT (see LICENSE)
 #  Repository   : https://github.com/sergio-farfan/agent-wall
 #  Runtime      : Python >= 3.9, standard library only
