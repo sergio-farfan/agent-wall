@@ -827,6 +827,39 @@ class Tasks(Wall):
         self.assertIn("woke rev", self.ok(LEAD, "task", "add", "--for", "rev", "Site | [blocked] Test it"))
         self.assertIn("task 2 is yours", self.ok(REV, "task", "claim"))
 
+    def test_work_that_waits_for_the_user_is_not_handed_out_even_when_it_is_reserved(self):
+        self.ok(LEAD, "task", "add", "--for", "rev", "[you] Approve the rollout")
+        self.refused("there is no task for you to claim", REV, "task", "claim")
+        self.refused("task 1 waits for the user", REV, "task", "claim", "1")
+
+    def test_the_lead_can_finish_its_own_task_again_after_rejecting_it(self):
+        self.ok(LEAD, "task", "add", "Plan | write the plan")
+        self.ok(LEAD, "task", "done", "1", "first try")
+        self.assertIn("task 1 is open again", self.ok(LEAD, "task", "reject", "1", "not enough"))
+        self.assertIn("task 1 is done", self.ok(LEAD, "task", "done", "1", "second try"))
+
+    def test_a_reserved_task_whose_claim_ran_out_says_it_is_still_reserved(self):
+        self.ok(LEAD, "task", "add", "--for", "rev", "x")
+        self.ok(REV, "task", "claim")
+        self.herdr_lists([dict(t, status="done") if t["address"] == REV else t for t in TERMS])
+        self.sql("UPDATE tasks SET expires=1")
+        notice = self.ok(RES, "threads")
+        self.assertIn("rev has been idle for too long", notice)
+        self.assertIn("still reserved for rev", notice)
+        self.assertIn("task release 1 opens it to everyone", notice)
+
+    def test_cancelling_a_reserved_task_tells_the_one_it_was_reserved_for(self):
+        self.ok(LEAD, "task", "add", "--for", "rev", "x")
+        self.ok(REV, "inbox")
+        self.assertIn("woke rev", self.ok(LEAD, "task", "cancel", "1", "not needed"))
+        self.assertIn("cancelled: not needed", self.ok(REV, "inbox"))
+
+    def test_an_error_that_is_not_sqlite_ends_without_a_traceback(self):
+        r = self.call(LEAD, "post", "bad \udcff byte")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the board could not be read or written", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
     def test_only_the_lead_adds_and_judges(self):
         self.refused("only the lead adds tasks", REV, "task", "add", "my idea")
         self.ok(LEAD, "task", "add", "x")

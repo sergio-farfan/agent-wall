@@ -4,6 +4,16 @@
 - The panel (1.2.0) also works in a Herdr window on another computer: it reads the board, and lists the helpers, on the lead's machine.
   Before, it looked for the board on the computer that showed it. There it changes no width and closes no pane.
 
+From the review of 0.7.1 (one Claude and one Codex reviewer).
+- `task claim` without a number no longer hands out a task marked `[you]`, also when it is reserved for the helper that asks. By number
+  it was refused already. A task marked `[blocked]` is still handed out to the helper it is reserved for.
+- After the lead rejects its own ticked-off task, it can tick it off again with `task done`. It was refused with "claim lost".
+- When a claim runs out on a task that is reserved for someone, the notice says it is still reserved for that helper, and that
+  `task release N` opens it to everyone.
+- Cancelling or releasing a task that is reserved but not yet claimed tells the helper it was reserved for.
+- `serve` prints the address it really listens on.
+- A post with bytes that are not text, or a board folder that cannot be written, ends with the usual one-line message, not a traceback.
+
 ## 0.7.1 (30 December 2026)
 From the reviews before the first announcement.
 - The lead's own `task done` no longer counts as unread for the lead.
